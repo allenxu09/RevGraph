@@ -1,0 +1,84 @@
+<div align="center">
+  <img src="./assets/logo.svg" alt="RevGraph Logo" width="112" height="112" />
+  <h1>RevGraph</h1>
+  <p><strong>零构建、带依赖影响图的轻量代码评审 CLI 与 Agent Skill。</strong></p>
+
+  <p>
+    <a href="https://www.npmjs.com/package/revgraph"><img src="https://img.shields.io/npm/v/revgraph?color=cb3837&label=npm" alt="npm version" /></a>
+    <a href="https://github.com/allenxu09/RevGraph/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License" /></a>
+    <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-%3E%3D20-339933?logo=node.js&logoColor=white" alt="Node.js >= 20" /></a>
+    <a href="https://github.com/allenxu09/RevGraph"><img src="https://img.shields.io/badge/dependencies-0-brightgreen" alt="Zero Dependencies" /></a>
+    <a href="https://github.com/allenxu09/RevGraph/stargazers"><img src="https://img.shields.io/github/stars/allenxu09/RevGraph?style=flat" alt="GitHub Stars" /></a>
+  </p>
+
+  <p>
+    <a href="./README.md">English</a> · <strong>中文文档</strong>
+  </p>
+</div>
+
+---
+
+受 [alibaba/open-code-review](https://github.com/alibaba/open-code-review) Delegation Mode 启发，`revgraph` 在宿主 Coding Agent（Claude Code、Codex、Cursor、Antigravity 等）开始读 Diff 之前，先用确定性脚本生成**模块依赖图、变更符号调用链、静态告警、自底向上评审顺序与分组规则**——**零第三方依赖、零编译步骤、无需额外配置 LLM API Key**。
+
+## 核心能力
+
+- **四语言依赖图 + 自动 Monorepo 发现**：基于 `git ls-files` 自动遵守 `.gitignore`，内置零依赖轻量解析器覆盖 **TypeScript / JavaScript、Python、Go、Rust**；检测到 `src-tauri/` 时自动启用 **Tauri IPC / Event 跨语言桥接检测**（非 Tauri 仓库零开销零噪音）。
+- **变更符号与 1–2 跳调用方追踪**：自动标记 `[SIGNATURE CHANGED]`，列出跨文件调用点（`file:line`）与爆炸半径（Blast Radius）。
+- **自动自底向上 Review 顺序**：按依赖图拓扑顺序先审契约/底层被依赖模块，再审消费方，测试与文档垫底。
+- **Pre-LLM 确定性静态告警**：内置删文件断链检测（`BROKEN_IMPORT`）、`rules.json` 声明式守卫（`diff_regex` / `import_regex`）及可选 Tauri IPC 校验。
+- **4 种评审目标**：本地工作区（staged + unstaged + untracked）、GitHub PR（`--pr <编号|URL>`，只读拉取不碰工作区）、分支对比（`--from..--to`）、单提交（`-c <sha>`）。
+- **4 级可组合规则**：内置 TS/JS、Python、Go、Rust、SQL 迁移、CI/Shell 高信噪比默认规则，项目通过 `.revgraph/rules.json` 默认追加合并。
+
+## 谁在使用
+
+- **[cc-switch](https://github.com/farion1231/cc-switch)** — `cc-switch` 团队已将其用于日常 Tauri + Rust + TypeScript PR 评审（完整规则与声明式守卫示例见 [examples/cc-switch.rules.json](./examples/cc-switch.rules.json)）。
+
+## 快速开始
+
+### 作为 Agent Skill 安装（推荐）
+
+```bash
+npx skills add allenxu09/RevGraph
+```
+
+`skills/revgraph/` 完全自包含，安装后无需再单独装全局 CLI，直接对你的 Agent 说：
+- *“用 revgraph review 我当前的本地改动”*
+- *“用 revgraph 评审 PR #123”*
+
+### 作为独立 CLI 使用
+
+```bash
+npm install -g revgraph
+# 或免安装直接运行：
+npx revgraph pack
+
+# 一键生成完整评审上下文包（Preview + 依赖图 + 静态告警 + 分组规则）
+revgraph pack
+revgraph pack --pr 123
+revgraph pack --from main --to HEAD
+revgraph pack -c <sha>
+revgraph pack -b "重构鉴权刷新逻辑" --format json --output /tmp/pack.json
+
+# 单阶段子命令
+revgraph preview
+revgraph graph
+revgraph rules
+```
+
+## 自定义规则
+
+规则按以下 4 级合并（优先级从高到低）：
+1. `--rule <path>`
+2. `<repo>/.revgraph/rules.json`
+3. `~/.revgraph/rules.json`
+4. 内置 `references/rules.json`
+
+项目/用户配置默认**扩展合并**内置规则；设置 `"extends": false` 可关闭下层默认规则，或在单条规则上设 `"override": true` 替换内置规则。完整项目示例见 [examples/cc-switch.rules.json](./examples/cc-switch.rules.json)。
+
+## 运行测试
+
+```bash
+npm test
+```
+
+需要 Node.js `>= 20` 与 Git（`--pr` 模式需 `gh` CLI）。协议：MIT。

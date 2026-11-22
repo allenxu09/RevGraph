@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "default_excludes": [
+    "src-tauri/gen/**"
+  ],
+  "static_alerts": [
+    {
+      "id": "SCHEMA_VERSION_MODIFIED",
+      "severity": "critical",
+      "patterns": [
+        "src-tauri/src/database/**"
+      ],
+      "diff_regex": "\\bconst\\s+SCHEMA_VERSION\\b",
+      "message": "Diff modifies `const SCHEMA_VERSION`. Verify maintainer authorization and forward-only migration safety."
+    },
+    {
+      "id": "LAYER_BOUNDARY_WARNING",
+      "severity": "medium",
+      "patterns": [
+        "src-tauri/src/commands/**"
+      ],
+      "import_regex": "^src-tauri/src/database/dao/",
+      "message": "Command file imports database DAO directly; verify whether business logic belongs in `src-tauri/src/services/`."
+    }
+  ],
+  "rules": [
+    {
+      "id": "database-migration",
+      "name": "Database & Schema Migration",
+      "patterns": [
+        "src-tauri/src/database/**",
+        "src-tauri/src/store.rs"
+      ],
+      "checklist": [
+        "Upgrade safety: Verify existing user SQLite databases migrate cleanly without data loss, missing `DEFAULT` values on `ALTER TABLE ADD COLUMN`, or broken foreign keys.",
+        "Backup compatibility: Ensure backup export/import handles new tables/columns and older backup files gracefully.",
+        "Concurrency & SQL safety: Confirm DB Mutex is never held across `.await` points and all dynamic values use parameterized bindings."
+      ]
+    },
+    {
+      "id": "tauri-ipc-backend",
+      "name": "Tauri Commands & IPC Layer",
+      "patterns": [
+        "src-tauri/src/commands/**",
+        "src-tauri/src/lib.rs"
+      ],
+      "checklist": [
+        "Command registration: Every new or renamed `#[tauri::command]` must be registered in `tauri::generate_handler![...]`.",
+        "IPC argument contract: Check `rename_all` casing (Tauri v2 defaults to camelCase) against frontend `invoke()` argument keys.",
+        "Thin command layer: Validate input and delegate business logic to services."
+      ]
+    },
+    {
+      "id": "live-config-writers",
+      "name": "Live Config Writers & Multi-Tool Sync",
+      "patterns": [
+        "src-tauri/src/*_config.rs",
+        "src-tauri/src/live/**",
+        "src-tauri/src/mcp/**"
+      ],
+      "checklist": [
+        "Atomic writes & unknown-key preservation: Write live config files atomically (temp file + rename) without clobbering unrelated user keys.",
+        "Cross-platform paths: Check Windows path separators/WSL2 paths, macOS vs Linux config directories, and test isolation."
+      ]
+    },
+    {
+      "id": "i18n-locales",
+      "name": "i18n Locale Consistency",
+      "patterns": [
+        "src/i18n/locales/**"
+      ],
+      "checklist": [
+        "Locale parity: Verify newly added or renamed keys exist across all shipped locale files and preserve `{{placeholder}}` interpolation variables."
+      ]
+    }
+  ]
+}

@@ -1,0 +1,43 @@
+{
+  "name": "revgraph",
+  "version": "0.1.0",
+  "description": "Zero-build, dependency-graph-aware code review CLI and Agent Skill for coding agents",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/allenxu09/RevGraph.git"
+  },
+  "homepage": "https://github.com/allenxu09/RevGraph#readme",
+  "bugs": {
+    "url": "https://github.com/allenxu09/RevGraph/issues"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "revgraph": "./skills/revgraph/scripts/cli.mjs"
+  },
+  "files": [
+    "skills/revgraph",
+    "examples",
+    "assets",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "keywords": [
+    "code-review",
+    "ai-code-review",
+    "agent-skill",
+    "dependency-graph",
+    "impact-analysis",
+    "cli",
+    "claude-code",
+    "codex",
+    "cursor"
+  ]
+}

@@ -1,0 +1,559 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+
+/**
+ * Run a command safely without shell interpolation.
+ */
+export function runCmd(bin, args, cwd, { allowFailure = false, maxBuffer = 64 * 1024 * 1024 } = {}) {
+  try {
+    const out = execFileSync(bin, args, {
+      cwd,
+      encoding: "utf8",
+      maxBuffer,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    return { ok: true, stdout: out, stderr: "", code: 0 };
+  } catch (err) {
+    if (allowFailure) {
+      return {
+        ok: false,
+        stdout: err.stdout ? String(err.stdout) : "",
+        stderr: err.stderr ? String(err.stderr) : err.message,
+        code: typeof err.status === "number" ? err.status : 1,
+      };
+    }
+    const detail = err.stderr ? String(err.stderr).trim() : err.message;
+    throw new Error(`Command failed: ${bin} ${args.join(" ")}\n${detail}`);
+  }
+}
+
+export function git(repoDir, args, opts = {}) {
+  return runCmd("git", ["--no-pager", ...args], repoDir, opts);
+}
+
+/**
+ * Convert a glob pattern (*, **, ?) into a RegExp matching posix paths.
+ */
+export function globToRegex(pattern) {
+  const normalized = pattern.trim().replace(/\\/g, "/");
+  let re = "^";
+  let i = 0;
+  while (i < normalized.length) {
+    const ch = normalized[i];
+    if (ch === "*") {
+      if (normalized[i + 1] === "*") {
+        if (normalized[i + 2] === "/") {
+          re += "(?:.*/)?";
+          i += 3;
+        } else {
+          re += ".*";
+          i += 2;
+        }
+      } else {
+        re += "[^/]*";
+        i += 1;
+      }
+    } else if (ch === "?") {
+      re += "[^/]";
+      i += 1;
+    } else if ("+.^$|()[]{}\\".includes(ch)) {
+      re += "\\" + ch;
+      i += 1;
+    } else {
+      re += ch;
+      i += 1;
+    }
+  }
+  re += "$";
+  return new RegExp(re);
+}
+
+export function matchesAnyGlob(relPath, patterns) {
+  const p = relPath.replace(/\\/g, "/");
+  const base = path.posix.basename(p);
+  for (const pat of patterns) {
+    if (!pat) continue;
+    const regex = globToRegex(pat);
+    if (regex.test(p)) return pat;
+    if (!pat.includes("/") && regex.test(base)) return pat;
+  }
+  return null;
+}
+
+export function parsePrInput(raw) {
+  if (!raw) return null;
+  const trimmed = String(raw).trim();
+  const numOnly = trimmed.match(/^#?(\d+)$/);
+  if (numOnly) return { number: Number(numOnly[1]), raw: trimmed };
+  const urlMatch = trimmed.match(/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/i);
+  if (urlMatch) {
+    return { repo: urlMatch[1], number: Number(urlMatch[2]), raw: trimmed };
+  }
+  throw new Error(`Invalid --pr value "${raw}". Expected PR number (e.g. 123) or GitHub PR URL.`);
+}
+
+export function resolveRefExists(repoDir, ref) {
+  if (!ref) return false;
+  return git(repoDir, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { allowFailure: true }).ok;
+}
+
+function parseNumstat(stdout) {
+  const map = new Map();
+  for (const line of stdout.split("\n")) {
+    if (!line.trim()) continue;
+    const parts = line.split("\t");
+    if (parts.length < 3) continue;
+    const [insStr, delStr, ...rest] = parts;
+    const rawPath = rest.join("\t");
+    let filePath = rawPath;
+    if (rawPath.includes(" => ")) {
+      filePath = rawPath.replace(/\{[^{}]*=>\s*([^{}]*)\}/g, "$1").replace(/^.*=>\s*/, "");
+    }
+    const binary = insStr === "-" || delStr === "-";
+    const insertions = binary ? 0 : Number.parseInt(insStr, 10) || 0;
+    const deletions = binary ? 0 : Number.parseInt(delStr, 10) || 0;
+    map.set(filePath, { insertions, deletions, binary });
+  }
+  return map;
+}
+
+function parseNameStatus(stdout) {
+  const entries = [];
+  for (const line of stdout.split("\n")) {
+    if (!line.trim()) continue;
+    const parts = line.split("\t");
+    const rawStatus = parts[0];
+    const code = rawStatus[0];
+    if ((code === "R" || code === "C") && parts.length >= 3) {
+      entries.push({ status: code === "R" ? "renamed" : "copied", oldPath: parts[1], path: parts[2] });
+    } else if (parts.length >= 2) {
+      const statusMap = { A: "added", M: "modified", D: "deleted", T: "typechange" };
+      entries.push({ status: statusMap[code] || rawStatus, path: parts[1] });
+    }
+  }
+  return entries;
+}
+
+function parseUnifiedDiffStats(diffText) {
+  const fileMap = new Map();
+  let current = null;
+  for (const line of diffText.split("\n")) {
+    if (line.startsWith("diff --git ")) {
+      const m = line.match(/^diff --git a\/(.+?) b\/(.+)$/);
+      if (m) {
+        current = {
+          path: m[2],
+          oldPath: m[1] !== m[2] ? m[1] : undefined,
+          status: "modified",
+          insertions: 0,
+          deletions: 0,
+          binary: false,
+          patchLines: [line],
+        };
+        fileMap.set(current.path, current);
+      }
+      continue;
+    }
+    if (!current) continue;
+    current.patchLines.push(line);
+    if (line.startsWith("new file mode ")) current.status = "added";
+    else if (line.startsWith("deleted file mode ")) current.status = "deleted";
+    else if (line.startsWith("rename to ")) current.status = "renamed";
+    else if (line.startsWith("Binary files ")) current.binary = true;
+    else if (line.startsWith("+") && !line.startsWith("+++ ")) current.insertions += 1;
+    else if (line.startsWith("-") && !line.startsWith("--- ")) current.deletions += 1;
+  }
+  return fileMap;
+}
+
+function isLikelyBinaryFile(absPath) {
+  try {
+    const fd = fs.openSync(absPath, "r");
+    const buf = Buffer.alloc(4096);
+    const bytes = fs.readSync(fd, buf, 0, buf.length, 0);
+    fs.closeSync(fd);
+    for (let i = 0; i < bytes; i++) {
+      if (buf[i] === 0) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Parse `git status --porcelain=v1 -z -uall` to preserve exact paths (spaces/unicode)
+ * and keep distinct (path, status) pairs when a deleted file is recreated untracked.
+ */
+function parseWorkspacePorcelainZ(repoRoot, statusZ, numstat) {
+  const tokens = statusZ.split("\0");
+  const rawFiles = [];
+  const seen = new Set();
+
+  for (let i = 0; i < tokens.length; i++) {
+    const entry = tokens[i];
+    if (!entry || entry.length < 4) continue;
+    const xy = entry.slice(0, 2);
+    let filePath = entry.slice(3);
+    let oldPath;
+
+    // For renames/copies in -z mode, the next NUL token is the original path
+    if (xy[0] === "R" || xy[0] === "C" || xy[1] === "R" || xy[1] === "C") {
+      oldPath = tokens[++i];
+    }
+
+    if (xy === "??") {
+      const key = `${filePath}::untracked`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const abs = path.join(repoRoot, filePath);
+      let lines = 0;
+      let binary = false;
+      if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+        binary = isLikelyBinaryFile(abs);
+        if (!binary) {
+          try {
+            lines = fs.readFileSync(abs, "utf8").split("\n").length;
+          } catch {
+            lines = 0;
+          }
+        }
+      }
+      rawFiles.push({ path: filePath, status: "untracked", insertions: lines, deletions: 0, binary });
+      continue;
+    }
+
+    let status = "modified";
+    if (xy.includes("D")) status = "deleted";
+    else if (xy.includes("A")) status = "added";
+    else if (xy.includes("R")) status = "renamed";
+    else if (xy.includes("C")) status = "copied";
+
+    const key = `${filePath}::${status}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const stats = numstat.get(filePath) || { insertions: 0, deletions: 0, binary: false };
+    rawFiles.push({ path: filePath, ...(oldPath ? { oldPath } : {}), status, ...stats });
+  }
+  return rawFiles;
+}
+
+/**
+ * Resolve review target (PR / range / commit / workspace) and return structured preview metadata.
+ */
+export function collectReviewTarget(repoDir, opts, excludePatterns = []) {
+  const repoRoot = git(repoDir, ["rev-parse", "--show-toplevel"]).stdout.trim();
+  const warnings = [];
+  let mode = "workspace";
+  let prMeta = null;
+  let fromRef = null;
+  let toRef = null;
+  let commitRef = null;
+  let mergeBase = null;
+  let headGitRef = null;
+  let fallbackDiffMap = null;
+  let rawFiles = [];
+
+  if (opts.pr) {
+    mode = "pr";
+    const parsedPr = parsePrInput(opts.pr);
+    const ghArgs = [
+      "pr",
+      "view",
+      String(parsedPr.number),
+      "--json",
+      "number,title,body,author,baseRefName,headRefName,baseRefOid,headRefOid,url,additions,deletions",
+    ];
+    if (parsedPr.repo) ghArgs.push("--repo", parsedPr.repo);
+    const prRes = runCmd("gh", ghArgs, repoRoot);
+    const prJson = JSON.parse(prRes.stdout);
+    prMeta = {
+      number: prJson.number,
+      title: prJson.title,
+      author: prJson.author?.login || "unknown",
+      url: prJson.url,
+      base_ref: prJson.baseRefName,
+      head_ref: prJson.headRefName,
+      base_oid: prJson.baseRefOid,
+      head_oid: prJson.headRefOid,
+      body: (prJson.body || "").slice(0, 4000),
+    };
+
+    // Fetch PR head into git object store without modifying working tree
+    if (resolveRefExists(repoRoot, prJson.headRefOid)) {
+      headGitRef = prJson.headRefOid;
+    } else {
+      const fetchRes = git(
+        repoRoot,
+        ["fetch", "--no-tags", "origin", `pull/${prJson.number}/head`],
+        { allowFailure: true },
+      );
+      if (fetchRes.ok) {
+        headGitRef = git(repoRoot, ["rev-parse", "FETCH_HEAD"]).stdout.trim();
+      } else {
+        warnings.push(
+          `Could not fetch origin pull/${prJson.number}/head (${fetchRes.stderr.trim()}); falling back to 'gh pr diff'.`,
+        );
+      }
+    }
+
+    const baseCandidates = [prJson.baseRefOid, `origin/${prJson.baseRefName}`, prJson.baseRefName];
+    let resolvedBase = baseCandidates.find((r) => resolveRefExists(repoRoot, r)) || null;
+    if (!resolvedBase && headGitRef) {
+      const fetchBase = git(
+        repoRoot,
+        ["fetch", "--no-tags", "origin", prJson.baseRefName],
+        { allowFailure: true },
+      );
+      if (fetchBase.ok && resolveRefExists(repoRoot, `origin/${prJson.baseRefName}`)) {
+        resolvedBase = `origin/${prJson.baseRefName}`;
+      }
+    }
+
+    fromRef = resolvedBase || prJson.baseRefName;
+    toRef = headGitRef || prJson.headRefName;
+
+    if (headGitRef && resolvedBase) {
+      const mbRes = git(repoRoot, ["merge-base", resolvedBase, headGitRef], { allowFailure: true });
+      mergeBase = mbRes.ok ? mbRes.stdout.trim() : resolvedBase;
+      const ns = git(repoRoot, ["diff", "--name-status", "-M", `${mergeBase}..${headGitRef}`]).stdout;
+      const numstat = parseNumstat(
+        git(repoRoot, ["diff", "--numstat", "-M", `${mergeBase}..${headGitRef}`]).stdout,
+      );
+      rawFiles = parseNameStatus(ns).map((entry) => ({
+        ...entry,
+        ...(numstat.get(entry.path) || { insertions: 0, deletions: 0, binary: false }),
+      }));
+    } else {
+      const diffArgs = ["pr", "diff", String(parsedPr.number)];
+      if (parsedPr.repo) diffArgs.push("--repo", parsedPr.repo);
+      const ghDiff = runCmd("gh", diffArgs, repoRoot).stdout;
+      fallbackDiffMap = parseUnifiedDiffStats(ghDiff);
+      rawFiles = Array.from(fallbackDiffMap.values()).map(({ patchLines: _, ...rest }) => rest);
+    }
+  } else if (opts.commit) {
+    mode = "commit";
+    commitRef = git(repoRoot, ["rev-parse", `${opts.commit}^{commit}`]).stdout.trim();
+    headGitRef = commitRef;
+    const parentRes = git(repoRoot, ["rev-parse", "--verify", "--quiet", `${commitRef}^`], {
+      allowFailure: true,
+    });
+    fromRef = parentRes.ok ? parentRes.stdout.trim() : null;
+    toRef = commitRef;
+    const ns = git(repoRoot, ["show", "--format=", "--name-status", "-M", commitRef]).stdout;
+    const numstat = parseNumstat(
+      git(repoRoot, ["show", "--format=", "--numstat", "-M", commitRef]).stdout,
+    );
+    rawFiles = parseNameStatus(ns).map((entry) => ({
+      ...entry,
+      ...(numstat.get(entry.path) || { insertions: 0, deletions: 0, binary: false }),
+    }));
+  } else if (opts.from || opts.to) {
+    mode = "range";
+    fromRef = opts.from || "main";
+    toRef = opts.to || "HEAD";
+    headGitRef = git(repoRoot, ["rev-parse", `${toRef}^{commit}`]).stdout.trim();
+    const mbRes = git(repoRoot, ["merge-base", fromRef, headGitRef], { allowFailure: true });
+    mergeBase = mbRes.ok ? mbRes.stdout.trim() : fromRef;
+    const ns = git(repoRoot, ["diff", "--name-status", "-M", `${mergeBase}..${headGitRef}`]).stdout;
+    const numstat = parseNumstat(
+      git(repoRoot, ["diff", "--numstat", "-M", `${mergeBase}..${headGitRef}`]).stdout,
+    );
+    rawFiles = parseNameStatus(ns).map((entry) => ({
+      ...entry,
+      ...(numstat.get(entry.path) || { insertions: 0, deletions: 0, binary: false }),
+    }));
+  } else {
+    mode = "workspace";
+    const hasHead = resolveRefExists(repoRoot, "HEAD");
+    const statusZ = git(repoRoot, ["status", "--porcelain=v1", "-z", "-uall"]).stdout;
+    const numstat = hasHead
+      ? parseNumstat(git(repoRoot, ["diff", "--numstat", "HEAD"]).stdout)
+      : parseNumstat(git(repoRoot, ["diff", "--cached", "--numstat"]).stdout);
+    rawFiles = parseWorkspacePorcelainZ(repoRoot, statusZ, numstat);
+  }
+
+  const reviewableFiles = [];
+  const excludedFiles = [];
+
+  for (const f of rawFiles) {
+    if (f.binary) {
+      excludedFiles.push({ path: f.path, status: f.status, reason: "binary file" });
+      continue;
+    }
+    const matchedExclude = matchesAnyGlob(f.path, excludePatterns);
+    if (matchedExclude) {
+      excludedFiles.push({ path: f.path, status: f.status, reason: `matches exclude: ${matchedExclude}` });
+      continue;
+    }
+
+    let diffCmd = "";
+    if (mode === "pr" || mode === "range") {
+      if (mergeBase && headGitRef) {
+        diffCmd = `git --no-pager diff --no-ext-diff --no-textconv --no-color ${mergeBase}..${headGitRef} -- "${f.path}"`;
+      } else if (prMeta) {
+        diffCmd = `gh pr diff ${prMeta.number}`;
+      }
+    } else if (mode === "commit") {
+      diffCmd = `git --no-pager show --no-ext-diff --no-textconv --no-color ${commitRef} -- "${f.path}"`;
+    } else if (f.status === "untracked") {
+      diffCmd = `cat "${f.path}"`;
+    } else if (resolveRefExists(repoRoot, "HEAD")) {
+      diffCmd = `git --no-pager diff --no-ext-diff --no-textconv --no-color HEAD -- "${f.path}"`;
+    } else {
+      diffCmd = `git --no-pager diff --cached --no-ext-diff --no-textconv --no-color -- "${f.path}"`;
+    }
+
+    reviewableFiles.push({
+      path: f.path,
+      ...(f.oldPath ? { old_path: f.oldPath } : {}),
+      status: f.status,
+      insertions: f.insertions,
+      deletions: f.deletions,
+      diff_cmd: diffCmd,
+    });
+  }
+
+  return {
+    repo_root: repoRoot,
+    mode,
+    ...(prMeta ? { pr: prMeta } : {}),
+    from: fromRef,
+    to: toRef,
+    commit: commitRef,
+    merge_base: mergeBase,
+    head_git_ref: headGitRef,
+    reviewable_files: reviewableFiles,
+    excluded_files: excludedFiles,
+    warnings,
+    _fallbackDiffMap: fallbackDiffMap,
+  };
+}
+
+/**
+ * List repository files at the target snapshot using git (respects .gitignore and any monorepo layout).
+ */
+export function listRepoFiles(target) {
+  let raw = "";
+  if (target.mode !== "workspace" && target.head_git_ref) {
+    const res = git(target.repo_root, ["ls-tree", "-r", "--name-only", "-z", target.head_git_ref], {
+      allowFailure: true,
+    });
+    if (res.ok) raw = res.stdout;
+  }
+  if (!raw) {
+    const res = git(target.repo_root, ["ls-files", "-co", "--exclude-standard", "-z"], {
+      allowFailure: true,
+    });
+    if (res.ok) raw = res.stdout;
+  }
+  const files = raw
+    .split("\0")
+    .filter(Boolean)
+    .map((p) => p.replace(/\\/g, "/"));
+  return Array.from(new Set(files)).sort();
+}
+
+/**
+ * Read file text at the target snapshot without modifying the working tree.
+ */
+export function readFileAtTarget(target, relPath, cache = new Map()) {
+  if (cache.has(relPath)) return cache.get(relPath);
+  let content = null;
+  if (target.mode === "workspace" || !target.head_git_ref) {
+    const abs = path.join(target.repo_root, relPath);
+    if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+      try {
+        content = fs.readFileSync(abs, "utf8");
+      } catch {
+        content = null;
+      }
+    }
+  } else {
+    const res = git(target.repo_root, ["show", `${target.head_git_ref}:${relPath}`], {
+      allowFailure: true,
+    });
+    if (res.ok) content = res.stdout;
+  }
+  cache.set(relPath, content);
+  return content;
+}
+
+/**
+ * Get zero-context unified diff for a file and extract changed line ranges and +/- text.
+ */
+export function getFileDiffInfo(target, fileEntry) {
+  const relPath = fileEntry.path;
+  let patch = "";
+
+  if (fileEntry.status === "untracked") {
+    const content = readFileAtTarget(target, relPath);
+    const lines = content ? content.split("\n") : [];
+    return {
+      patch: content || "",
+      added_lines: lines.length > 0 ? [{ start: 1, end: lines.length }] : [],
+      removed_lines: [],
+      added_text: lines,
+      removed_text: [],
+    };
+  }
+
+  if (target._fallbackDiffMap && target._fallbackDiffMap.has(relPath)) {
+    patch = target._fallbackDiffMap.get(relPath).patchLines.join("\n");
+  } else if ((target.mode === "pr" || target.mode === "range") && target.merge_base && target.head_git_ref) {
+    patch = git(
+      target.repo_root,
+      ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "-U0", `${target.merge_base}..${target.head_git_ref}`, "--", relPath],
+      { allowFailure: true },
+    ).stdout;
+  } else if (target.mode === "commit" && target.commit) {
+    patch = git(
+      target.repo_root,
+      ["show", "--format=", "--no-ext-diff", "--no-textconv", "--no-color", "-U0", target.commit, "--", relPath],
+      { allowFailure: true },
+    ).stdout;
+  } else if (target.mode === "workspace") {
+    const args = resolveRefExists(target.repo_root, "HEAD")
+      ? ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "-U0", "HEAD", "--", relPath]
+      : ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color", "-U0", "--", relPath];
+    patch = git(target.repo_root, args, { allowFailure: true }).stdout;
+  }
+
+  const addedRanges = [];
+  const removedRanges = [];
+  const addedText = [];
+  const removedText = [];
+
+  for (const line of patch.split("\n")) {
+    const hunk = line.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
+    if (hunk) {
+      const oldStart = Number(hunk[1]);
+      const oldCount = hunk[2] === undefined ? 1 : Number(hunk[2]);
+      const newStart = Number(hunk[3]);
+      const newCount = hunk[4] === undefined ? 1 : Number(hunk[4]);
+      if (newCount > 0) {
+        addedRanges.push({ start: newStart, end: newStart + newCount - 1 });
+      } else {
+        addedRanges.push({ start: Math.max(1, newStart), end: Math.max(1, newStart) });
+      }
+      if (oldCount > 0) {
+        removedRanges.push({ start: oldStart, end: oldStart + oldCount - 1 });
+      }
+      continue;
+    }
+    if (line.startsWith("+") && !line.startsWith("+++ ")) {
+      addedText.push(line.slice(1));
+    } else if (line.startsWith("-") && !line.startsWith("--- ")) {
+      removedText.push(line.slice(1));
+    }
+  }
+
+  return {
+    patch,
+    added_lines: addedRanges,
+    removed_lines: removedRanges,
+    added_text: addedText,
+    removed_text: removedText,
+  };
+}

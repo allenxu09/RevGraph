@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="RevGraph logo">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#1E293B"/>
+    </linearGradient>
+    <linearGradient id="edgeBlue" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#818CF8"/>
+    </linearGradient>
+    <linearGradient id="edgeAmber" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#FB7185"/>
+    </linearGradient>
+    <linearGradient id="nodeGold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FBBF24"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+    <linearGradient id="nodeCyan" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#0EA5E9"/>
+    </linearGradient>
+    <linearGradient id="nodeGreen" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Container -->
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#bg)" stroke="#334155" stroke-width="2"/>
+
+  <!-- Subtle background grid dots -->
+  <g fill="#334155" opacity="0.45">
+    <circle cx="28" cy="28" r="1.5"/>
+    <circle cx="64" cy="28" r="1.5"/>
+    <circle cx="100" cy="28" r="1.5"/>
+    <circle cx="28" cy="100" r="1.5"/>
+    <circle cx="64" cy="100" r="1.5"/>
+    <circle cx="100" cy="100" r="1.5"/>
+  </g>
+
+  <!-- Impact blast halo around changed node -->
+  <circle cx="88" cy="64" r="24" fill="none" stroke="#F59E0B" stroke-width="1.5" stroke-dasharray="4 4" opacity="0.5"/>
+  <circle cx="88" cy="64" r="17" fill="#F59E0B" opacity="0.14"/>
+
+  <!-- Dependency edges -->
+  <path d="M 38 38 C 56 38, 62 56, 75 60" fill="none" stroke="url(#edgeBlue)" stroke-width="4" stroke-linecap="round"/>
+  <path d="M 38 90 C 56 90, 62 72, 75 68" fill="none" stroke="url(#edgeAmber)" stroke-width="4" stroke-linecap="round"/>
+  <path d="M 34 46 L 34 82" fill="none" stroke="#475569" stroke-width="3" stroke-linecap="round" stroke-dasharray="4 4"/>
+
+  <!-- Top-left caller node (added / diff +) -->
+  <circle cx="34" cy="38" r="12" fill="url(#nodeGreen)" stroke="#0F172A" stroke-width="3"/>
+  <path d="M 30 38 H 38 M 34 34 V 42" stroke="#0F172A" stroke-width="2.4" stroke-linecap="round"/>
+
+  <!-- Bottom-left caller node -->
+  <circle cx="34" cy="90" r="11" fill="url(#nodeCyan)" stroke="#0F172A" stroke-width="3"/>
+  <circle cx="34" cy="90" r="3.5" fill="#0F172A"/>
+
+  <!-- Right focal changed contract node -->
+  <circle cx="88" cy="64" r="14" fill="url(#nodeGold)" stroke="#0F172A" stroke-width="3"/>
+  <path d="M 83 64 L 86.5 67.5 L 93.5 60.5" fill="none" stroke="#0F172A" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -1,0 +1,126 @@
+{
+  "version": 1,
+  "default_excludes": [
+    "pnpm-lock.yaml",
+    "package-lock.json",
+    "yarn.lock",
+    "bun.lock",
+    "bun.lockb",
+    "Cargo.lock",
+    "go.sum",
+    "poetry.lock",
+    "uv.lock",
+    "CHANGELOG.md",
+    "dist/**",
+    "build/**",
+    "node_modules/**",
+    "target/**",
+    ".next/**",
+    "coverage/**",
+    "*.min.js",
+    "*.min.css",
+    "*.map",
+    "*.png",
+    "*.jpg",
+    "*.jpeg",
+    "*.gif",
+    "*.webp",
+    "*.ico",
+    "*.icns",
+    "*.woff",
+    "*.woff2",
+    "*.ttf",
+    "*.otf",
+    "*.mp4",
+    "*.zip",
+    "*.tar.gz",
+    "*.pdf"
+  ],
+  "global_principles": [
+    "HIGH SIGNAL ONLY: Report concrete bugs, security vulnerabilities (injection, SSRF, auth bypass, secret leak, path traversal), data loss/corruption, race conditions, or contract/API breakages.",
+    "CONCRETE SCENARIO & CONFIDENCE >= 80: Every finding must explain how the failure triggers and carry a 0-100 confidence score. Silently drop anything below 80.",
+    "NO LINTER NOISE: Do not report formatting, import ordering, naming preferences, or issues already caught by typecheckers, linters, or formatters. Cap Nit items at 5.",
+    "FOLLOW THE GRAPH: Whenever a modified exported symbol changes signature, return shape, nullability, or error semantics, inspect the caller sites listed in the dependency graph before concluding."
+  ],
+  "static_alerts": [],
+  "rules": [
+    {
+      "id": "ts-js",
+      "name": "TypeScript / JavaScript",
+      "patterns": [
+        "**/*.ts",
+        "**/*.tsx",
+        "**/*.js",
+        "**/*.jsx",
+        "**/*.mjs",
+        "**/*.cjs"
+      ],
+      "checklist": [
+        "Nullability & runtime types: Check unvalidated external/JSON/API inputs, unsafe type assertions (`as Foo`, non-null `!`), and unhandled `undefined`/`null` access.",
+        "Async & lifecycle: Check missing `await`, unhandled promise rejections, stale closures, race conditions in concurrent requests, and leaked timers/listeners/subscriptions on cleanup.",
+        "Security: Flag XSS (`dangerouslySetInnerHTML`, unsanitized HTML/URL sinks), prototype pollution, command injection in `exec`/`spawn`, or secrets logged/persisted to client storage."
+      ]
+    },
+    {
+      "id": "python",
+      "name": "Python",
+      "patterns": [
+        "**/*.py"
+      ],
+      "checklist": [
+        "State & mutability: Flag mutable default arguments (`def f(x=[])`), shared class-level mutable state, and unclosed resources (files, sockets, DB sessions missing context managers).",
+        "Error handling & edge cases: Avoid bare `except:` or silently swallowed exceptions; check `None` handling, off-by-one/empty-input cases, and blocking I/O inside `async def`.",
+        "Security: Check SQL string interpolation, `shell=True` subprocess calls, unsafe deserialization (`pickle`, `yaml.load`), path traversal, and SSRF on user-controlled URLs."
+      ]
+    },
+    {
+      "id": "go",
+      "name": "Go",
+      "patterns": [
+        "**/*.go"
+      ],
+      "checklist": [
+        "Errors & nil safety: Verify returned errors are checked and not masked; guard nil pointers, nil interface traps, and uninitialized maps before writes.",
+        "Concurrency & leaks: Check goroutine leaks (missing context cancellation/channel close), shared-state data races, mutex copy/deadlock, and `defer` inside loops.",
+        "Resources & security: Ensure HTTP response bodies, files, and DB rows/statements are closed; check parameterized SQL queries and context propagation."
+      ]
+    },
+    {
+      "id": "rust",
+      "name": "Rust",
+      "patterns": [
+        "**/*.rs"
+      ],
+      "checklist": [
+        "Panic safety: Flag `.unwrap()`, `.expect()`, or byte-index string slicing (`&s[..n]` on UTF-8) reachable from user, file, or network input.",
+        "Async & locking: Never hold `std::sync::MutexGuard` across `.await`; check lock ordering, channel backpressure, and cancellation safety.",
+        "Safety & cleanup: Audit any `unsafe` blocks for soundness invariants; verify partial failures do not corrupt files or leave inconsistent state."
+      ]
+    },
+    {
+      "id": "sql-migrations",
+      "name": "Database & Migrations",
+      "patterns": [
+        "**/*.sql",
+        "**/migrations/**",
+        "**/schema/**"
+      ],
+      "checklist": [
+        "Backward & upgrade safety: Check for destructive column/table drops, missing `DEFAULT` on `NOT NULL` column additions, or table-locking DDL on large tables.",
+        "Idempotency & transactions: Verify migrations handle existing production data safely without data loss or broken foreign-key constraints."
+      ]
+    },
+    {
+      "id": "ci-shell",
+      "name": "CI Workflows & Shell Scripts",
+      "patterns": [
+        ".github/workflows/**",
+        "**/*.sh"
+      ],
+      "checklist": [
+        "Injection & secrets: Flag untrusted GitHub expression interpolation (`${{ github.event.pull_request.title }}`) directly inside `run:` shell commands, overly broad `permissions`, or exposed secrets.",
+        "Quoting & failure modes: Check unquoted shell variables, missing `set -euo pipefail`, and unsafe `rm`/path expansion."
+      ]
+    }
+  ]
+}
