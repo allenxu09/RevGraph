@@ -14,7 +14,7 @@ compatibility: >
   Zero build step, zero npm dependencies, zero separate LLM API key — the host
   coding agent performs all semantic reasoning using its own model and tools.
 metadata:
-  version: "0.1.0"
+  version: "0.2.0"
   inspired_by: https://github.com/alibaba/open-code-review
 ---
 

@@ -1,6 +1,6 @@
 {
   "name": "revgraph",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Zero-build, dependency-graph-aware code review CLI and Agent Skill for coding agents",
   "type": "module",
   "license": "MIT",
