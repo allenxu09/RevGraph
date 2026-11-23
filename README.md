@@ -33,8 +33,9 @@ Most AI code reviewers read diffs file-by-file in isolation. They miss broken ca
 - **Multi-language Dependency & Impact Graph**: Automatic `git ls-files` discovery (respects `.gitignore` and monorepos) with lightweight zero-dependency parsers for **TypeScript / JavaScript**, **Python**, **Go**, and **Rust** — plus **auto-detected Tauri IPC/event bridges** when `src-tauri/` is present.
 - **Changed-Symbol & Caller Tracking**: Flags `[SIGNATURE CHANGED]` symbols and lists 1–2 hop cross-file call sites (`file:line`).
 - **Automatic Bottom-Up Review Order**: Orders contracts/schemas and leaf dependencies before consumers, with tests and docs last.
-- **Deterministic Pre-LLM Alerts**: Catches `BROKEN_IMPORT` (deleted files still imported), declarative project guards via `rules.json` (`diff_regex` / `import_regex`), and Tauri IPC mismatches before spending a single LLM token.
-- **4 Review Modes**: Local workspace (staged + unstaged + untracked), GitHub PR (`--pr <num|url>`, read-only via `gh`, never touches your working tree), branch range (`--from..--to`), and single commit (`-c <sha>`).
+- **Deterministic Pre-LLM Alerts**: Catches `BROKEN_IMPORT` (deleted files still imported), `POTENTIAL_OVERLAPPING_PR` (duplicate open PR/Draft detection), `LARGE_PR` scope warnings, declarative project guards via `rules.json` (`diff_regex` / `import_regex`), and Tauri IPC mismatches before spending a single LLM token.
+- **Pre-Review Governance Triage & Premise Gate**: Optional `.revgraph/policy.md` (`--policy`) enables fast-exit 4-way verdicts (`LGTM` / `Request Changes` / `Hold` / `Redirect`) that decouple code quality from merge readiness, plus `Needs Author Verification` so unverified external assumptions are never silently dropped into `LGTM`.
+- **4 Review Modes**: Local workspace (staged + unstaged + untracked), GitHub PR (`--pr <num|url>`, read-only via `gh`, extracts linked issues & overlapping open PRs, never touches your working tree), branch range (`--from..--to`), and single commit (`-c <sha>`).
 - **4-Tier Composable Rules**: Built-in high-signal defaults for TS/JS, Python, Go, Rust, SQL/migrations, and CI/Shell, cleanly extended via `.revgraph/rules.json`.
 
 ## Used In Production

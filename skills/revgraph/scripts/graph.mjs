@@ -245,11 +245,15 @@ export function buildDependencyGraph(target, rulesData = {}) {
   // Per-changed-file analysis
   const fileAnalysis = [];
   const seenFiles = new Set();
+  let totalInsertions = 0;
+  let totalDeletions = 0;
 
   for (const fileEntry of target.reviewable_files) {
     const rel = fileEntry.path;
     if (seenFiles.has(rel)) continue;
     seenFiles.add(rel);
+    totalInsertions += fileEntry.insertions || 0;
+    totalDeletions += fileEntry.deletions || 0;
 
     const diffInfo = diffInfoByFile.get(rel);
     const info = parsed.get(rel);
@@ -373,6 +377,28 @@ export function buildDependencyGraph(target, rulesData = {}) {
       downstream_1hop_total: down1.length,
       changed_symbols: changedSymbols.slice(0, 12),
       ipc_bridges: fileIpcEdges,
+    });
+  }
+
+  // Universal PR/scope triage alerts
+  if (fileAnalysis.length >= 20 || totalInsertions >= 1000) {
+    staticAlerts.push({
+      severity: "medium",
+      code: "LARGE_PR",
+      file: fileAnalysis[0]?.path || ".",
+      message: `Large change (${fileAnalysis.length} reviewable files, +${totalInsertions}/-${totalDeletions} lines). Verify scope and architectural alignment before line-by-line review.`,
+    });
+  }
+
+  if (target.pr?.overlapping_prs?.length > 0) {
+    const summary = target.pr.overlapping_prs
+      .map((p) => `#${p.number}${p.is_draft ? " [Draft]" : ""} "${p.title}" (${p.reason})`)
+      .join(" | ");
+    staticAlerts.push({
+      severity: "high",
+      code: "POTENTIAL_OVERLAPPING_PR",
+      file: `PR #${target.pr.number}`,
+      message: `Potential overlapping open PR(s) detected: ${summary}. Inspect them first to avoid reviewing duplicate implementations.`,
     });
   }
 

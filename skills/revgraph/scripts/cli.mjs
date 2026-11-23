@@ -34,6 +34,8 @@ Target Options (mutually exclusive; default = workspace changes):
 Shared Options:
   --repo <path>       Repository root (default: cwd)
   --rule <path>       Custom rules.json path (highest priority; merges with defaults unless extends:false)
+  --policy <path>     Custom policy.md path (governance/scope boundaries for pre-review triage)
+  --no-overlap-check  Skip open-PR overlap scan in --pr mode
   --exclude <globs>   Comma-separated extra exclude patterns
   -b, --background <text>       Business/PR context note
   -B, --background-file <path>  Business context from Markdown file (max 1 MiB / 8000 chars)
@@ -75,6 +77,8 @@ function parseArgs(argv) {
     else if (a === "-c" || a === "--commit") opts.commit = next();
     else if (a === "--repo") opts.repo = path.resolve(next());
     else if (a === "--rule") opts.rule = path.resolve(next());
+    else if (a === "--policy") opts.policy = path.resolve(next());
+    else if (a === "--no-overlap-check") opts.noOverlapCheck = true;
     else if (a === "--exclude") {
       opts.exclude.push(
         ...next()
@@ -212,6 +216,24 @@ export function resolveRulesForFiles(filePaths, rulesObj) {
   };
 }
 
+function loadPolicy(repoRoot, customPolicyPath) {
+  if (customPolicyPath && !fs.existsSync(customPolicyPath)) {
+    throw new Error(`Custom policy file not found: ${customPolicyPath}`);
+  }
+  const candidates = [
+    customPolicyPath,
+    path.join(repoRoot, ".revgraph", "policy.md"),
+    path.join(os.homedir(), ".revgraph", "policy.md"),
+  ].filter(Boolean);
+
+  for (const p of candidates) {
+    if (fs.existsSync(p)) {
+      return { source: p, text: fs.readFileSync(p, "utf8").trim().slice(0, MAX_BG_CHARS) };
+    }
+  }
+  return { source: null, text: null };
+}
+
 function loadBackground(opts) {
   if (opts.backgroundFile) {
     if (!fs.existsSync(opts.backgroundFile)) {
@@ -240,7 +262,7 @@ function sanitizeTarget(target) {
   return copy;
 }
 
-function formatMarkdown({ target, graph, rulesResult, background }) {
+function formatMarkdown({ target, graph, rulesResult, policy, background }) {
   const out = [];
   out.push("# revgraph Review Context Pack");
   out.push("");
@@ -249,9 +271,31 @@ function formatMarkdown({ target, graph, rulesResult, background }) {
     out.push("## 1. Target & Scope");
     out.push(`- **Mode**: \`${target.mode}\``);
     if (target.pr) {
-      out.push(`- **PR**: #${target.pr.number} — ${target.pr.title} (by \`@${target.pr.author}\`)`);
+      const stateTag = target.pr.is_draft ? " [DRAFT]" : " [OPEN]";
+      out.push(`- **PR**: #${target.pr.number}${stateTag} — ${target.pr.title} (by \`@${target.pr.author}\`)`);
       out.push(`- **URL**: ${target.pr.url}`);
       out.push(`- **Branches**: \`${target.pr.base_ref}\` ← \`${target.pr.head_ref}\``);
+      if (target.pr.labels?.length > 0) {
+        out.push(`- **Labels**: ${target.pr.labels.map((l) => `\`${l}\``).join(", ")}`);
+      }
+      if (target.pr.additions || target.pr.deletions) {
+        out.push(`- **Diff Size**: +${target.pr.additions}/-${target.pr.deletions} lines`);
+      }
+      const closing = target.pr.linked_issues?.closing || [];
+      const referenced = target.pr.linked_issues?.referenced || [];
+      if (closing.length > 0 || referenced.length > 0) {
+        const parts = [];
+        if (closing.length > 0) parts.push(`closing: ${closing.map((n) => `#${n}`).join(", ")}`);
+        if (referenced.length > 0) parts.push(`referenced: ${referenced.map((n) => `#${n}`).join(", ")}`);
+        out.push(`- **Linked Issues / PRs**: ${parts.join(" | ")} (inspect via \`gh issue view <N>\` / \`gh pr view <N>\`)`);
+      }
+      if (target.pr.overlapping_prs?.length > 0) {
+        out.push("- **Potential Overlapping Open PRs**:");
+        for (const p of target.pr.overlapping_prs) {
+          const tag = p.is_draft ? " [Draft]" : "";
+          out.push(`  - #${p.number}${tag} — ${p.title} _(${p.reason})_`);
+        }
+      }
     }
     if (target.merge_base) out.push(`- **Merge Base**: \`${target.merge_base}\``);
     if (target.head_git_ref) out.push(`- **Head Git Ref**: \`${target.head_git_ref}\``);
@@ -266,7 +310,11 @@ function formatMarkdown({ target, graph, rulesResult, background }) {
 
     if (target.pr?.body) {
       out.push("### PR Description");
-      out.push(target.pr.body.trim().slice(0, 2000));
+      out.push(target.pr.body.trim().slice(0, 4000));
+      if (target.pr.body_truncated) {
+        out.push("");
+        out.push(`_(PR description truncated at 4000 chars; run \`gh pr view ${target.pr.number}\` for full text.)_`);
+      }
       out.push("");
     }
     if (background) {
@@ -373,14 +421,19 @@ function formatMarkdown({ target, graph, rulesResult, background }) {
     out.push("");
   }
 
-  if (rulesResult) {
-    out.push("## 5. Matched Review Rules");
-    if (rulesResult.global_principles.length > 0) {
+  if (rulesResult || policy?.text) {
+    out.push(policy?.text ? "## 5. Governance Policy & Matched Review Rules" : "## 5. Matched Review Rules");
+    if (policy?.text) {
+      out.push("### Project Policy & Scope Boundaries");
+      out.push(policy.text);
+      out.push("");
+    }
+    if (rulesResult?.global_principles?.length > 0) {
       out.push("### Global Principles");
       for (const p of rulesResult.global_principles) out.push(`- ${p}`);
       out.push("");
     }
-    for (const g of rulesResult.groups) {
+    for (const g of rulesResult?.groups || []) {
       out.push(`### Rule Group: ${g.rule_names.length > 0 ? g.rule_names.join(" + ") : "General"}`);
       out.push(`- **Files**: ${g.files.map((x) => `\`${x}\``).join(", ")}`);
       for (const item of g.checklist) out.push(`- ${item}`);
@@ -395,6 +448,7 @@ function main() {
   const { command, opts } = parseArgs(process.argv);
   const background = loadBackground(opts);
   const rulesLoaded = loadMergedRules(opts.repo, opts.rule);
+  const policyLoaded = loadPolicy(opts.repo, opts.policy);
   const excludePatterns = [...(rulesLoaded.data.default_excludes || []), ...opts.exclude];
 
   let payload;
@@ -439,10 +493,11 @@ function main() {
       ...sanitizeTarget(target),
       ...(background ? { background } : {}),
       rules_sources: rulesLoaded.sources,
+      ...(policyLoaded.source ? { policy_source: policyLoaded.source, policy: policyLoaded.text } : {}),
       graph,
       rules: rulesResult,
     };
-    mdPayload = formatMarkdown({ target, graph, rulesResult, background });
+    mdPayload = formatMarkdown({ target, graph, rulesResult, policy: policyLoaded, background });
   } else {
     throw new Error(`Unknown command "${command}". Expected one of: pack, preview, graph, rules.`);
   }

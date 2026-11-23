@@ -25,8 +25,9 @@
 - **四语言依赖图 + 自动 Monorepo 发现**：基于 `git ls-files` 自动遵守 `.gitignore`，内置零依赖轻量解析器覆盖 **TypeScript / JavaScript、Python、Go、Rust**；检测到 `src-tauri/` 时自动启用 **Tauri IPC / Event 跨语言桥接检测**（非 Tauri 仓库零开销零噪音）。
 - **变更符号与 1–2 跳调用方追踪**：自动标记 `[SIGNATURE CHANGED]`，列出跨文件调用点（`file:line`）与爆炸半径（Blast Radius）。
 - **自动自底向上 Review 顺序**：按依赖图拓扑顺序先审契约/底层被依赖模块，再审消费方，测试与文档垫底。
-- **Pre-LLM 确定性静态告警**：内置删文件断链检测（`BROKEN_IMPORT`）、`rules.json` 声明式守卫（`diff_regex` / `import_regex`）及可选 Tauri IPC 校验。
-- **4 种评审目标**：本地工作区（staged + unstaged + untracked）、GitHub PR（`--pr <编号|URL>`，只读拉取不碰工作区）、分支对比（`--from..--to`）、单提交（`-c <sha>`）。
+- **Pre-LLM 确定性静态告警**：内置删文件断链检测（`BROKEN_IMPORT`）、开放中重复 PR 探测（`POTENTIAL_OVERLAPPING_PR`）、大 PR 提示（`LARGE_PR`）、`rules.json` 声明式守卫（`diff_regex` / `import_regex`）及可选 Tauri IPC 校验。
+- **Pre-Review 治理分诊与前提校验门控**：支持可选 `.revgraph/policy.md`（`--policy`），通过 4 路 Verdict（`LGTM` / `Request Changes` / `Hold` / `Redirect`）与 Fast-Exit 将代码质量与合入策略解耦；引入 `Needs Author Verification`，避免未验证的高风险外部假设被 `<80` 过滤静默吞掉。
+- **4 种评审目标**：本地工作区（staged + unstaged + untracked）、GitHub PR（`--pr <编号|URL>`，只读拉取不碰工作区，自动提取关联 Issue 与重叠 PR）、分支对比（`--from..--to`）、单提交（`-c <sha>`）。
 - **4 级可组合规则**：内置 TS/JS、Python、Go、Rust、SQL 迁移、CI/Shell 高信噪比默认规则，项目通过 `.revgraph/rules.json` 默认追加合并。
 
 ## 谁在使用

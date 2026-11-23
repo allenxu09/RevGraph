@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { extractLinkedIssues, findOverlappingOpenPrs } from "../skills/revgraph/scripts/git.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLI_PATH = path.resolve(__dirname, "../skills/revgraph/scripts/cli.mjs");
@@ -245,4 +246,58 @@ test("Background file rejects oversized input instead of silently truncating", (
     () => runCli(["preview", "-B", bigBg], repo),
     /exceeds 8000 character limit/,
   );
+});
+
+test("extractLinkedIssues strips HTML template comments and separates closing vs referenced", () => {
+  const res = extractLinkedIssues({
+    number: 500,
+    title: "feat(billing): support refund (#499)",
+    body: `<!-- Fixes #123 template example -->\nFixes #420\nRelated to #421 and #500.`,
+    closingIssuesReferences: [{ number: 422 }],
+  });
+  assert.deepEqual(res.closing, [420, 422]);
+  assert.deepEqual(res.referenced, [421, 499]);
+});
+
+test("findOverlappingOpenPrs matches narrow scopes and shared domain terms without noise", () => {
+  const self = { number: 200, title: "feat(stripe): add webhook signature verification" };
+  const openPrs = [
+    { number: 200, title: "feat(stripe): add webhook signature verification", isDraft: false },
+    { number: 150, title: "feat(stripe-billing): verify webhook signatures", isDraft: true },
+    { number: 160, title: "feat(api): add webhook signature verification replay guard", isDraft: false },
+    { number: 170, title: "fix(api): handle timeout retry", isDraft: false },
+  ];
+  const matches = findOverlappingOpenPrs(self, openPrs);
+  assert.deepEqual(
+    matches.map((m) => m.number),
+    [150, 160],
+  );
+  assert.equal(matches[0].is_draft, true);
+});
+
+test("Governance policy (.revgraph/policy.md & --policy) and LARGE_PR alert", (t) => {
+  const repo = makeTempRepo();
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+
+  writeRepoFiles(repo, {
+    ".revgraph/policy.md": "## Scope Policy\nAll billing changes require RFC approval.\n",
+    "src/a.ts": "export const a = 1;\n",
+  });
+  gitCommitAll(repo, "init");
+
+  // Create 20 new files to trigger LARGE_PR
+  const manyFiles = {};
+  for (let i = 0; i < 20; i++) {
+    manyFiles[`src/mod_${i}.ts`] = `export const v${i} = ${i};\n`;
+  }
+  writeRepoFiles(repo, manyFiles);
+
+  const packJson = JSON.parse(runCli(["pack", "--format", "json"], repo));
+  assert.match(packJson.policy, /All billing changes require RFC approval/);
+  assert.ok(packJson.graph.static_alerts.some((a) => a.code === "LARGE_PR"));
+
+  const md = runCli(["pack"], repo);
+  assert.match(md, /## 5\. Governance Policy & Matched Review Rules/);
+  assert.match(md, /All billing changes require RFC approval/);
+  assert.match(md, /LARGE_PR/);
 });

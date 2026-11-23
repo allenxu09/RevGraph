@@ -93,6 +93,180 @@ export function parsePrInput(raw) {
   throw new Error(`Invalid --pr value "${raw}". Expected PR number (e.g. 123) or GitHub PR URL.`);
 }
 
+export function extractLinkedIssues(prJson) {
+  const selfNum = Number(prJson.number);
+  const closingSet = new Set();
+  const referencedSet = new Set();
+
+  if (Array.isArray(prJson.closingIssuesReferences)) {
+    for (const ref of prJson.closingIssuesReferences) {
+      const n = Number(ref?.number);
+      if (Number.isInteger(n) && n > 0 && n !== selfNum) closingSet.add(n);
+    }
+  }
+
+  // Strip HTML comments (e.g. PR template examples) before scanning
+  const cleanBody = String(prJson.body || "").replace(/<!--[\s\S]*?-->/g, "");
+  const fullText = `${prJson.title || ""}\n${cleanBody}`;
+  const closingRe =
+    /\b(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?)\s*:?\s*(?:https?:\/\/github\.com\/[^/\s]+\/[^/\s]+\/issues\/|#)(\d+)\b/gi;
+  for (const m of fullText.matchAll(closingRe)) {
+    const n = Number(m[1]);
+    if (Number.isInteger(n) && n > 0 && n !== selfNum) closingSet.add(n);
+  }
+
+  const anyRefRe = /(?:^|[\s([,:;/（，、])(?:#|https?:\/\/github\.com\/[^/\s]+\/[^/\s]+\/(?:issues|pull)\/)(\d+)\b/g;
+  for (const m of fullText.matchAll(anyRefRe)) {
+    const n = Number(m[1]);
+    if (Number.isInteger(n) && n > 0 && n !== selfNum && !closingSet.has(n)) {
+      referencedSet.add(n);
+    }
+  }
+
+  return {
+    closing: Array.from(closingSet).sort((a, b) => a - b),
+    referenced: Array.from(referencedSet).sort((a, b) => a - b),
+  };
+}
+
+const SCOPE_STOPWORDS = new Set([
+  "add", "adds", "fix", "fixes", "feat", "feature", "chore", "docs", "test", "tests",
+  "refactor", "perf", "style", "build", "ci", "support", "supports", "update", "updates",
+  "improve", "improves", "allow", "enable", "disable", "remove", "drop", "keep", "use",
+  "show", "hide", "make", "handle", "prevent", "avoid", "ensure", "check", "read", "write",
+  "sync", "with", "from", "into", "when", "only", "more", "some", "each", "over", "under",
+  "after", "before", "instead", "without", "across", "based", "using", "their", "them",
+  "this", "that", "these", "those", "for", "and", "the", "not", "all", "new", "old", "via",
+  "default", "custom", "native", "local", "page", "view", "list", "mode", "file", "files",
+  "data", "state", "error", "errors", "issue", "issues", "app", "apps", "cli", "api",
+  "config", "settings", "client", "clients", "server", "first", "last", "time", "type",
+  "name", "item", "items", "row", "rows", "line", "lines", "key", "keys", "path", "paths",
+  "dir", "edit", "open", "close", "load", "save", "run", "set", "get", "include",
+  "request", "requests", "output", "input",
+]);
+
+const BROAD_SCOPES = new Set([
+  "api", "ui", "ux", "db", "database", "ci", "cd", "docs", "test", "tests", "deps",
+  "misc", "config", "settings", "refactor", "chore", "perf", "sync", "auth", "security",
+  "core", "cli", "web", "app", "apps", "server", "client", "sdk", "i18n", "build",
+]);
+
+function parseConventionalScope(title) {
+  const m = String(title || "").match(/^[a-z]+\(([^)]+)\)\s*:/i);
+  if (!m) return null;
+  const raw = m[1].trim().toLowerCase();
+  const base = raw.split(/[-_/]/)[0];
+  return { raw, base };
+}
+
+function extractDomainTokens(text) {
+  const tokens = new Set();
+  const parts = String(text || "")
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .split(/[^a-zA-Z0-9\u4e00-\u9fff]+/);
+  for (const part of parts) {
+    const norm = part.toLowerCase();
+    if (!norm || norm.length < 3 || /^\d+$/.test(norm) || SCOPE_STOPWORDS.has(norm)) continue;
+    tokens.add(norm);
+  }
+  return tokens;
+}
+
+export function buildOverlapSearchQueries(prMeta) {
+  const queries = [];
+  const seen = new Set();
+  const add = (q) => {
+    const clean = q.trim().toLowerCase();
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    queries.push(clean);
+  };
+  const scope = parseConventionalScope(prMeta?.title);
+  if (scope && !BROAD_SCOPES.has(scope.raw)) {
+    add(scope.base.length >= 3 ? scope.base : scope.raw);
+  }
+  const titleNoPrefix = String(prMeta?.title || "").replace(/^[a-z]+(?:\([^)]+\))?\s*:\s*/i, "");
+  for (const tok of extractDomainTokens(titleNoPrefix)) {
+    if (queries.length >= 2) break;
+    if (tok.length >= 4) add(tok);
+  }
+  return queries.slice(0, 2);
+}
+
+export function findOverlappingOpenPrs(prMeta, openPrs) {
+  if (!prMeta || !Array.isArray(openPrs) || openPrs.length === 0) return [];
+  const selfNum = Number(prMeta.number);
+  const selfScope = parseConventionalScope(prMeta.title);
+  const selfTitleNoPrefix = String(prMeta.title || "").replace(/^[a-z]+(?:\([^)]+\))?\s*:\s*/i, "");
+  const selfTokens = extractDomainTokens(selfTitleNoPrefix);
+
+  const matches = [];
+  const seenNums = new Set();
+  for (const cand of openPrs) {
+    const num = Number(cand?.number);
+    if (!Number.isInteger(num) || num <= 0 || num === selfNum || seenNums.has(num)) continue;
+    seenNums.add(num);
+    const candScope = parseConventionalScope(cand.title);
+    const candTitleNoPrefix = String(cand.title || "").replace(/^[a-z]+(?:\([^)]+\))?\s*:\s*/i, "");
+    const candTokens = extractDomainTokens(candTitleNoPrefix);
+
+    const sharedTokens = [];
+    for (const t of selfTokens) {
+      if (candTokens.has(t)) sharedTokens.push(t);
+    }
+
+    let score = 0;
+    const reasons = [];
+
+    const sameNarrowScope =
+      selfScope &&
+      candScope &&
+      !BROAD_SCOPES.has(selfScope.raw) &&
+      (selfScope.raw === candScope.raw ||
+        (selfScope.base.length >= 3 && selfScope.base === candScope.base));
+
+    const sameBroadScope =
+      selfScope &&
+      candScope &&
+      BROAD_SCOPES.has(selfScope.raw) &&
+      selfScope.raw === candScope.raw;
+
+    if (sameNarrowScope) {
+      score += 4;
+      reasons.push(`same scope (${selfScope.raw} ↔ ${candScope.raw})`);
+    } else if (sameBroadScope && sharedTokens.length >= 2) {
+      score += 2;
+      reasons.push(`same scope (${selfScope.raw})`);
+    }
+
+    if (sharedTokens.length > 0) {
+      score += sharedTokens.length * 1.5;
+      reasons.push(`shared terms: ${sharedTokens.slice(0, 5).join(", ")}`);
+    }
+
+    const passes =
+      sameNarrowScope ||
+      (sameBroadScope && sharedTokens.length >= 2) ||
+      sharedTokens.length >= 3;
+
+    if (passes) {
+      matches.push({
+        number: num,
+        title: cand.title || "",
+        is_draft: Boolean(cand.isDraft),
+        url: cand.url || "",
+        score,
+        reason: reasons.join("; "),
+      });
+    }
+  }
+
+  return matches
+    .sort((a, b) => b.score - a.score || a.number - b.number)
+    .slice(0, 5)
+    .map(({ score: _score, ...rest }) => rest);
+}
+
 export function resolveRefExists(repoDir, ref) {
   if (!ref) return false;
   return git(repoDir, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { allowFailure: true }).ok;
@@ -263,22 +437,54 @@ export function collectReviewTarget(repoDir, opts, excludePatterns = []) {
       "view",
       String(parsedPr.number),
       "--json",
-      "number,title,body,author,baseRefName,headRefName,baseRefOid,headRefOid,url,additions,deletions",
+      "number,title,body,author,baseRefName,headRefName,baseRefOid,headRefOid,url,additions,deletions,isDraft,labels,closingIssuesReferences",
     ];
     if (parsedPr.repo) ghArgs.push("--repo", parsedPr.repo);
     const prRes = runCmd("gh", ghArgs, repoRoot);
     const prJson = JSON.parse(prRes.stdout);
+    const rawBody = prJson.body || "";
     prMeta = {
       number: prJson.number,
       title: prJson.title,
       author: prJson.author?.login || "unknown",
       url: prJson.url,
+      is_draft: Boolean(prJson.isDraft),
+      labels: Array.isArray(prJson.labels) ? prJson.labels.map((l) => l.name).filter(Boolean) : [],
+      additions: Number(prJson.additions) || 0,
+      deletions: Number(prJson.deletions) || 0,
       base_ref: prJson.baseRefName,
       head_ref: prJson.headRefName,
       base_oid: prJson.baseRefOid,
       head_oid: prJson.headRefOid,
-      body: (prJson.body || "").slice(0, 4000),
+      body: rawBody.slice(0, 4000),
+      body_truncated: rawBody.length > 4000,
+      linked_issues: extractLinkedIssues(prJson),
+      overlapping_prs: [],
     };
+
+    if (!opts.noOverlapCheck) {
+      const candidatePool = [];
+      for (const term of buildOverlapSearchQueries(prMeta)) {
+        const searchArgs = [
+          "pr", "list", "--state", "open", "--search", `${term} in:title`,
+          "--limit", "50", "--json", "number,title,isDraft,url",
+        ];
+        if (parsedPr.repo) searchArgs.push("--repo", parsedPr.repo);
+        const searchRes = runCmd("gh", searchArgs, repoRoot, { allowFailure: true });
+        if (searchRes.ok) {
+          try { candidatePool.push(...JSON.parse(searchRes.stdout)); } catch {}
+        }
+      }
+      if (candidatePool.length === 0) {
+        const listArgs = ["pr", "list", "--state", "open", "--limit", "100", "--json", "number,title,isDraft,url"];
+        if (parsedPr.repo) listArgs.push("--repo", parsedPr.repo);
+        const listRes = runCmd("gh", listArgs, repoRoot, { allowFailure: true });
+        if (listRes.ok) {
+          try { candidatePool.push(...JSON.parse(listRes.stdout)); } catch {}
+        }
+      }
+      prMeta.overlapping_prs = findOverlappingOpenPrs(prMeta, candidatePool);
+    }
 
     // Fetch PR head into git object store without modifying working tree
     if (resolveRefExists(repoRoot, prJson.headRefOid)) {
