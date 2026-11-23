@@ -16,7 +16,7 @@
     "node": ">=20.0.0"
   },
   "bin": {
-    "revgraph": "./skills/revgraph/scripts/cli.mjs"
+    "revgraph": "skills/revgraph/scripts/cli.mjs"
   },
   "files": [
     "skills/revgraph",
