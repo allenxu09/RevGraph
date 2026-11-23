@@ -113,6 +113,18 @@ export function extractTsTauri(clean, rawContent) {
   return { tauriInvokes, tauriListens, tauriEmits };
 }
 
+function extractBalancedParens(text, openIdx) {
+  let depth = 0;
+  for (let i = openIdx; i < text.length; i++) {
+    if (text[i] === "(") depth++;
+    else if (text[i] === ")") {
+      depth--;
+      if (depth === 0) return text.slice(openIdx + 1, i);
+    }
+  }
+  return null;
+}
+
 export function extractRustTauri(clean) {
   const tauriCommands = [];
   const registeredHandlers = [];
@@ -130,19 +142,24 @@ export function extractRustTauri(clean) {
     const attrArgs = m[1] || "";
     const renameMatch = attrArgs.match(/rename_all\s*=\s*"([^"]+)"/);
     const renameAll = renameMatch ? renameMatch[1] : "camelCase";
-    const after = clean.slice(m.index + m[0].length, m.index + m[0].length + 600);
+    const startAfter = m.index + m[0].length;
+    const after = clean.slice(startAfter, startAfter + 1200);
     const fnMatch = after.match(
-      /^(?:\s*#\[[^\]]*\])*\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z0-9_]+)\s*(?:<[^>]*>)?\s*\(([\s\S]*?)\)/,
+      /^(?:\s*#\[[^\]]*\])*\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z0-9_]+)\s*(?:<[^>]*>)?\s*\(/,
     );
     if (fnMatch) {
       const fnName = fnMatch[1];
-      const line = lineNumberAt(clean, m.index + m[0].length + fnMatch.index);
-      tauriCommands.push({
-        name: fnName,
-        line,
-        renameAll,
-        params: parseRustParams(fnMatch[2], renameAll),
-      });
+      const openParenIdx = fnMatch.index + fnMatch[0].length - 1;
+      const paramStr = extractBalancedParens(after, openParenIdx);
+      if (paramStr !== null) {
+        const line = lineNumberAt(clean, startAfter + fnMatch.index);
+        tauriCommands.push({
+          name: fnName,
+          line,
+          renameAll,
+          params: parseRustParams(paramStr, renameAll),
+        });
+      }
     }
   }
 
@@ -303,6 +320,7 @@ export function analyzeTauriBridges({
     if (!info) continue;
     if (info.lang === "rust") {
       for (const cmd of info.tauriCommands || []) {
+        if (!lineTouchedNear(rel, cmd.line, 12)) continue;
         if (!registeredHandlerSet.has(cmd.name)) {
           staticAlerts.push({
             severity: "high",
@@ -316,6 +334,9 @@ export function analyzeTauriBridges({
     } else if (info.lang === "ts") {
       for (const inv of info.tauriInvokes || []) {
         const rustDefs = rustCommandMap.get(inv.command) || [];
+        const invTouched = lineTouchedNear(rel, inv.line, 4);
+        const defTouched = rustDefs.some((d) => changedSet.has(d.file) && lineTouchedNear(d.file, d.line, 12));
+        if (!invTouched && !defTouched) continue;
         if (rustDefs.length === 0 && !registeredHandlerSet.has(inv.command)) {
           staticAlerts.push({
             severity: "high",

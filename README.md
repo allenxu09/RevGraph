@@ -14,6 +14,13 @@
   <p>
     <strong>English</strong> · <a href="./README.zh-CN.md">中文文档</a>
   </p>
+
+  <p>
+    <img src="./assets/showcase.png" alt="RevGraph pack output on farion1231/cc-switch commit dbc7eb713" width="100%" />
+  </p>
+  <p>
+    <sub>Real output from <code>revgraph pack -c dbc7eb713</code> on <a href="https://github.com/farion1231/cc-switch"><code>farion1231/cc-switch</code></a> (1,257 files indexed in 3.4s, 0 npm deps, 0 LLM tokens).</sub>
+  </p>
 </div>
 
 ---
@@ -37,6 +44,17 @@ Most AI code reviewers read diffs file-by-file in isolation. They miss broken ca
 - **Pre-Review Governance Triage & Premise Gate**: Optional `.revgraph/policy.md` (`--policy`) enables fast-exit 4-way verdicts (`LGTM` / `Request Changes` / `Hold` / `Redirect`) that decouple code quality from merge readiness, plus `Needs Author Verification` so unverified external assumptions are never silently dropped into `LGTM`.
 - **4 Review Modes**: Local workspace (staged + unstaged + untracked), GitHub PR (`--pr <num|url>`, read-only via `gh`, extracts linked issues & overlapping open PRs, never touches your working tree), branch range (`--from..--to`), and single commit (`-c <sha>`).
 - **4-Tier Composable Rules**: Built-in high-signal defaults for TS/JS, Python, Go, Rust, SQL/migrations, and CI/Shell, cleanly extended via `.revgraph/rules.json`.
+
+## Benchmark (10 Real PRs on `farion1231/cc-switch`)
+
+Head-to-head A/B evaluation across **10 real merged commits** (**167 changed files**, `+7,515 / -709` lines) in [`farion1231/cc-switch`](https://github.com/farion1231/cc-switch) using identical `flash` review agents ([full report & per-PR data](./docs/benchmark.md)):
+
+| Metric | Bare Agent | RevGraph-Assisted | Impact |
+|---|---:|---:|---|
+| **0-Token Pre-LLM Detections** | `0` | **19 IPC · 176 sigs · 242 callers · 5 alerts** | Mapped in **2.9s avg** (0 LLM tokens, 0 FPs) |
+| **Signal Precision (Anti-Noise)** | 19 findings (4 bugs + 15 nits = **21%**) | 5 findings (3 verified bugs + 2 nits = **60%**, 0 FPs) | **-73.7% fewer noisy comments** |
+| **Verified Cross-File Bug Recall** | **4 / 4** (`100%`) | **3 / 4** (`75%`) | Caught all 3 Rust/security/cache bugs; missed 1 TS optional-field bug |
+| **Wall-Clock Time & Tool Calls / PR** | 231.7s · 31.2 calls | **189.4s** · 41.5 calls | **-18.3% faster** (faster on **9/10 PRs**); +33% calls verifying surfaced callers |
 
 ## Used In Production
 

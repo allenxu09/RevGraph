@@ -14,6 +14,13 @@
   <p>
     <a href="./README.md">English</a> · <strong>中文文档</strong>
   </p>
+
+  <p>
+    <img src="./assets/showcase.png" alt="RevGraph 在 farion1231/cc-switch 提交 dbc7eb713 上的真实输出" width="100%" />
+  </p>
+  <p>
+    <sub>真实输出示例：在 <a href="https://github.com/farion1231/cc-switch"><code>farion1231/cc-switch</code></a> 上运行 <code>revgraph pack -c dbc7eb713</code>（3.4 秒索引 1,257 个源码文件，0 依赖，0 LLM Token）。</sub>
+  </p>
 </div>
 
 ---
@@ -29,6 +36,17 @@
 - **Pre-Review 治理分诊与前提校验门控**：支持可选 `.revgraph/policy.md`（`--policy`），通过 4 路 Verdict（`LGTM` / `Request Changes` / `Hold` / `Redirect`）与 Fast-Exit 将代码质量与合入策略解耦；引入 `Needs Author Verification`，避免未验证的高风险外部假设被 `<80` 过滤静默吞掉。
 - **4 种评审目标**：本地工作区（staged + unstaged + untracked）、GitHub PR（`--pr <编号|URL>`，只读拉取不碰工作区，自动提取关联 Issue 与重叠 PR）、分支对比（`--from..--to`）、单提交（`-c <sha>`）。
 - **4 级可组合规则**：内置 TS/JS、Python、Go、Rust、SQL 迁移、CI/Shell 高信噪比默认规则，项目通过 `.revgraph/rules.json` 默认追加合并。
+
+## 10 个真实 PR 对照评测（`farion1231/cc-switch`）
+
+使用同一 `flash` 模型对 [`farion1231/cc-switch`](https://github.com/farion1231/cc-switch) 的 **10 个已合并真实提交**（**167 个改动文件**，`+7,515 / -709` 行）进行严格双盲对照评测（[完整数据与逐 PR 明细](./docs/benchmark.md)）：
+
+| 指标 | 裸 Agent Review | 挂载 RevGraph Review | 效果对比 |
+|---|---:|---:|---|
+| **0-Token 确定性前置拦截** | `0` | **19 条 IPC · 176 处签名变更 · 242 调用点 · 5 告警** | **均耗时 2.9s**（0 LLM Token，0 误报） |
+| **有效信号率（反噪音）** | 19 条评论（4 真 Bug + 15 Nit = **21%**) | 5 条评论（3 真 Bug + 2 Nit = **60%**，0 误报） | **评论噪音降低 73.7%** |
+| **跨文件高信号 Bug 召回** | **4 / 4** (`100%`) | **3 / 4** (`75%`) | 命中全部 3 个 Rust/安全/缓存 Bug；漏 1 个 TS 可选字段契约 Bug |
+| **单 PR 评审耗时与工具调用** | 231.7s · 31.2 次 | **189.4s** · 41.5 次 | **评审提速 18.3%**（**9/10 PR 更快**）；多出调用用于逐个核查图列出的调用方 |
 
 ## 谁在使用
 

@@ -301,3 +301,63 @@ test("Governance policy (.revgraph/policy.md & --policy) and LARGE_PR alert", (t
   assert.match(md, /All billing changes require RFC approval/);
   assert.match(md, /LARGE_PR/);
 });
+
+test("Tauri parser handles #[allow(non_snake_case)] params and ignores untouched legacy invokes", (t) => {
+  const repo = makeTempRepo();
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+
+  writeRepoFiles(repo, {
+    "src-tauri/tauri.conf.json": "{}",
+    "src-tauri/src/lib.rs": `mod commands;\npub fn run() {\n    let _ = tauri::generate_handler![commands::pick_dir, commands::legacy_cmd];\n}\n`,
+    "src-tauri/src/commands.rs": [
+      `#[tauri::command]`,
+      `pub fn pick_dir(#[allow(non_snake_case)] defaultPath: Option<String>, extra_flag: bool) {}`,
+      ``,
+      `#[tauri::command]`,
+      `pub fn legacy_cmd(old_arg: String) {}`,
+    ].join("\n"),
+    "src/api.ts": [
+      `import { invoke } from "@tauri-apps/api/core";`,
+      `export function pickDir(defaultPath?: string) {`,
+      `  return invoke("pick_dir", { defaultPath, extraFlag: true });`,
+      `}`,
+      ``,
+      `// Legacy lines far from any touched line`,
+      `export function untouched1() { return 1; }`,
+      `export function untouched2() { return 2; }`,
+      `export function untouched3() { return 3; }`,
+      `export function untouched4() { return 4; }`,
+      `export function untouched5() { return 5; }`,
+      `export function untouched6() { return 6; }`,
+      `export function legacyCaller() {`,
+      `  return invoke("legacy_cmd", { wrongLegacyKey: "x" });`,
+      `}`,
+    ].join("\n"),
+  });
+  gitCommitAll(repo, "init tauri edge cases");
+
+  // Touch only pickDir (line 2) while leaving legacyCaller (line 14) untouched
+  writeRepoFiles(repo, {
+    "src/api.ts": [
+      `import { invoke } from "@tauri-apps/api/core";`,
+      `export function pickDir(defaultPath?: string, flag = true) {`,
+      `  return invoke("pick_dir", { defaultPath, extraFlag: flag });`,
+      `}`,
+      ``,
+      `// Legacy lines far from any touched line`,
+      `export function untouched1() { return 1; }`,
+      `export function untouched2() { return 2; }`,
+      `export function untouched3() { return 3; }`,
+      `export function untouched4() { return 4; }`,
+      `export function untouched5() { return 5; }`,
+      `export function untouched6() { return 6; }`,
+      `export function legacyCaller() {`,
+      `  return invoke("legacy_cmd", { wrongLegacyKey: "x" });`,
+      `}`,
+    ].join("\n"),
+  });
+
+  const pack = JSON.parse(runCli(["pack", "--format", "json"], repo));
+  const ipcAlerts = pack.graph.static_alerts.filter((a) => a.code === "TAURI_IPC_ARG_MISMATCH");
+  assert.deepEqual(ipcAlerts, [], "expected no false-positive or untouched TAURI_IPC_ARG_MISMATCH");
+});
