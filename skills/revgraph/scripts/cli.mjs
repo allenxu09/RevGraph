@@ -9,7 +9,7 @@ import { buildDependencyGraph } from "./graph.mjs";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_RULES_PATH = path.resolve(__dirname, "../references/rules.json");
 const SCHEMA_VERSION = 1;
-const VERSION = "0.2.0";
+const VERSION = "0.2.1";
 const MAX_BG_FILE_BYTES = 1024 * 1024;
 const MAX_BG_CHARS = 8000;
 

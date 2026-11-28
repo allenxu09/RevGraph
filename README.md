@@ -49,12 +49,12 @@ Most AI code reviewers read diffs file-by-file in isolation. They miss broken ca
 
 Measured across **10 real cross-language commits** (**167 changed files**, `+7,515 / -709` lines, avg **1,293** indexed source files) in [`farion1231/cc-switch`](https://github.com/farion1231/cc-switch) ([full reproducible report](./docs/benchmark.md)):
 
-| Metric | Bare Agent | With RevGraph | Impact |
+| Metric | Bare Agent | With RevGraph (`v0.2.1`) | Impact |
 |---|---:|---:|---|
 | **0-Token Pre-LLM Context** | `0` | **19 IPC · 176 sig changes · 242 callers · 5 alerts** | Computed deterministically in **2.9s avg** (0 LLM tokens, 0 FPs) |
-| **Noise Reduction (Anti-Noise Gate)** | 19 comments (15 minor nits) | **5 comments** (0 false positives) | **-73.7% fewer noisy comments** (bug density **21% → 60%**) |
-| **Wall-Clock Review Time / PR** | 231.7s avg | **189.4s avg** | **-18.3% faster** (faster on **9 / 10 PRs**, up to **-39%**) |
-| **Runtime Footprint** | — | **Node.js ≥ 20 · 0 npm deps** | Zero build step, zero separate LLM API key |
+| **Verified Cross-File Bug Recall** | 4 / 4 (`100%`) | **4 / 4 (`100%`)** | Full recall on all verified Rust/TS/security/contract bugs |
+| **Signal Precision (Anti-Noise)** | 19 comments (15 minor nits · **21%** bug ratio) | **8 comments** (0 FPs · **62.5%** bug ratio) | **-57.9% fewer noisy comments** |
+| **Wall-Clock Review Time / PR** | 231.7s avg | **188.4s avg** | **-18.7% faster** (faster on **9 / 10 PRs**, up to **-39%**) |
 
 ## Used In Production
 

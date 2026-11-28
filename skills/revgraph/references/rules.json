@@ -57,7 +57,7 @@
         "**/*.cjs"
       ],
       "checklist": [
-        "Nullability & runtime types: Check unvalidated external/JSON/API inputs, unsafe type assertions (`as Foo`, non-null `!`), and unhandled `undefined`/`null` access.",
+        "Nullability & runtime types: Check unvalidated external/JSON/API inputs, unsafe type assertions (`as Foo`, non-null `!`), unhandled `undefined`/`null` access, and state writers assigning a narrower base object into an extended/optional-field type (silently erasing optional fields read by downstream consumers).",
         "Async & lifecycle: Check missing `await`, unhandled promise rejections, stale closures, race conditions in concurrent requests, and leaked timers/listeners/subscriptions on cleanup.",
         "Security: Flag XSS (`dangerouslySetInnerHTML`, unsanitized HTML/URL sinks), prototype pollution, command injection in `exec`/`spawn`, or secrets logged/persisted to client storage."
       ]
