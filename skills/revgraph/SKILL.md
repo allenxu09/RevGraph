@@ -70,11 +70,11 @@ Maintain a mandatory checklist of every entry in `reviewable_files` using `(path
 
 For each file in Recommended Review Order:
 
-1. **Fetch its diff** using the exact `git --no-pager` command in Section 4 (never silently truncate; for huge diffs, redirect with `--output=/tmp/...` and read in chunks, then delete the temp file).
+1. **Fetch diffs efficiently** (batch related files in one `git --no-pager` command or follow Section 4 per-file commands; never silently truncate — for huge diffs, redirect with `--output=/tmp/...` and read in chunks, then delete the temp file).
 2. **Apply its matched Rule Group** from Section 5.
-3. **Follow Dependency Graph edges** whenever:
+3. **Follow Dependency Graph edges** (reuse the pack's caller list instead of running redundant repo-wide `grep`s) whenever:
    - A symbol is marked **`[SIGNATURE CHANGED]`** → inspect the listed `callers` (`file:line`) to verify argument order, types, nullability, and error handling still match.
-   - A cross-language bridge (e.g. Tauri `invoke` / `event`) changed → inspect both sides of the bridge.
+   - A cross-language bridge (e.g. Tauri `invoke` / `event`) or shared state/type contract changed → inspect both sides of the bridge and check whether writers overwrite or drop optional fields read by downstream consumers.
    - A high-blast-radius file changed → read surrounding context (`git --no-pager show <head_git_ref>:<path>` for non-checked-out PR/range/commit targets, or direct file read for workspace mode).
 4. Mark the file `reviewed` (or `skipped: <reason>`). Do not stop after finding the first bug; complete all files.
 
@@ -82,7 +82,7 @@ For each file in Recommended Review Order:
 
 Audit every candidate finding before reporting:
 
-- **Confidence Score (0–100) for Code Defects**: Assign each code-defect finding a confidence score. **Silently drop code defects below 80.**
+- **Confidence Score (0–100) for Code Defects**: Assign each code-defect finding a confidence score. **Silently drop speculative/low-confidence defects below 80.** Never suppress a concrete cross-file contract, field-drop, or state-overwrite bug once you can trace a real broken path across caller and consumer files.
 - **Concrete Failure Scenario**: Explain *how* the defect triggers (runtime crash, wrong data, security exploit, data loss, broken contract, race condition). Drop speculative style/refactor "what if" worries.
 - **Exemption — Unverified High-Risk External Premises**: Do **NOT** apply the `< 80` silent-drop rule to an unverified external assumption (e.g. undocumented upstream API/relay behavior, reverse-engineered client DB/protobuf/JSONL semantics, or metric/timing assumptions lacking empirical proof). Route it to **`Needs Author Verification`** instead of dropping it or approving `LGTM`.
 - **No Linter/Formatter Noise**: Skip formatting, import sorting, style preferences, or issues caught by typecheckers and linters.

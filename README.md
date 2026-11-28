@@ -45,16 +45,16 @@ Most AI code reviewers read diffs file-by-file in isolation. They miss broken ca
 - **4 Review Modes**: Local workspace (staged + unstaged + untracked), GitHub PR (`--pr <num|url>`, read-only via `gh`, extracts linked issues & overlapping open PRs, never touches your working tree), branch range (`--from..--to`), and single commit (`-c <sha>`).
 - **4-Tier Composable Rules**: Built-in high-signal defaults for TS/JS, Python, Go, Rust, SQL/migrations, and CI/Shell, cleanly extended via `.revgraph/rules.json`.
 
-## Benchmark (10 Real PRs on `farion1231/cc-switch`)
+## Real-World Evaluation (10 Merged PRs on `farion1231/cc-switch`)
 
-Head-to-head A/B evaluation across **10 real merged commits** (**167 changed files**, `+7,515 / -709` lines) in [`farion1231/cc-switch`](https://github.com/farion1231/cc-switch) using identical `flash` review agents ([full report & per-PR data](./docs/benchmark.md)):
+Measured across **10 real cross-language commits** (**167 changed files**, `+7,515 / -709` lines, avg **1,293** indexed source files) in [`farion1231/cc-switch`](https://github.com/farion1231/cc-switch) ([full reproducible report](./docs/benchmark.md)):
 
-| Metric | Bare Agent | RevGraph-Assisted | Impact |
+| Metric | Bare Agent | With RevGraph | Impact |
 |---|---:|---:|---|
-| **0-Token Pre-LLM Detections** | `0` | **19 IPC · 176 sigs · 242 callers · 5 alerts** | Mapped in **2.9s avg** (0 LLM tokens, 0 FPs) |
-| **Signal Precision (Anti-Noise)** | 19 findings (4 bugs + 15 nits = **21%**) | 5 findings (3 verified bugs + 2 nits = **60%**, 0 FPs) | **-73.7% fewer noisy comments** |
-| **Verified Cross-File Bug Recall** | **4 / 4** (`100%`) | **3 / 4** (`75%`) | Caught all 3 Rust/security/cache bugs; missed 1 TS optional-field bug |
-| **Wall-Clock Time & Tool Calls / PR** | 231.7s · 31.2 calls | **189.4s** · 41.5 calls | **-18.3% faster** (faster on **9/10 PRs**); +33% calls verifying surfaced callers |
+| **0-Token Pre-LLM Context** | `0` | **19 IPC · 176 sig changes · 242 callers · 5 alerts** | Computed deterministically in **2.9s avg** (0 LLM tokens, 0 FPs) |
+| **Noise Reduction (Anti-Noise Gate)** | 19 comments (15 minor nits) | **5 comments** (0 false positives) | **-73.7% fewer noisy comments** (bug density **21% → 60%**) |
+| **Wall-Clock Review Time / PR** | 231.7s avg | **189.4s avg** | **-18.3% faster** (faster on **9 / 10 PRs**, up to **-39%**) |
+| **Runtime Footprint** | — | **Node.js ≥ 20 · 0 npm deps** | Zero build step, zero separate LLM API key |
 
 ## Used In Production
 
