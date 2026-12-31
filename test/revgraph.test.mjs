@@ -5,7 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { extractLinkedIssues, findOverlappingOpenPrs } from "../skills/revgraph/scripts/git.mjs";
+import { extractLinkedIssues, findOverlappingOpenPrs, summarizeCiChecks } from "../skills/revgraph/scripts/git.mjs";
+import { buildDependencyGraph } from "../skills/revgraph/scripts/graph.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLI_PATH = path.resolve(__dirname, "../skills/revgraph/scripts/cli.mjs");
@@ -88,6 +89,44 @@ test("TypeScript monorepo: aliases, signature change, caller impact, topo order 
   assert.ok(orderPaths.indexOf("apps/web/src/core.ts") < orderPaths.indexOf("apps/web/src/service.test.ts"));
 });
 
+test("A changed price calculation leaves an untouched receipt caller in the reviewed commit", (t) => {
+  const repo = makeTempRepo();
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  const caller = (name, args) => [
+    'import { total } from "~/pricing";',
+    `export function ${name}(net: number, tax: number) {`,
+    `  return total(${args});`,
+    "}\n",
+  ].join("\n");
+  writeRepoFiles(repo, {
+    "tsconfig.json": JSON.stringify({ compilerOptions: { paths: { "~/*": ["src/*"] } } }),
+    "src/pricing.ts": "export function total(net: number) { return net; }\nexport const currency = 'EUR';\n",
+    "src/checkout.ts": caller("checkout", "net"),
+    "src/receipt.ts": caller("receipt", "net"),
+    "src/pricing.test.ts": caller("testTotal", "net"),
+    "src/label.ts": 'import { currency } from "~/pricing";\nconsole.log(currency);\n',
+  });
+  gitCommitAll(repo, "base");
+  writeRepoFiles(repo, {
+    "src/pricing.ts": "export function total(net: number, tax: number) { return net + tax; }\nexport const currency = 'EUR';\n",
+    "src/checkout.ts": caller("checkout", "net, tax"),
+  });
+  gitCommitAll(repo, "include tax at checkout");
+
+  // Neither local edits nor a newer alias config should hide the unchanged caller.
+  writeRepoFiles(repo, { "tsconfig.json": "{}", "src/receipt.ts": "// local edits\n" });
+  const pack = JSON.parse(runCli(["pack", "-c", "HEAD", "-f", "json"], repo));
+  assert.deepEqual(pack.diff_composition, { code: { files: 2, insertions: 2, deletions: 2 } });
+  assert.deepEqual(pack.graph.parallel_consumers, [{
+    file: "src/receipt.ts", shared_deps: ["src/pricing.ts"], related_changed_files: ["src/checkout.ts"],
+  }]);
+  const pricing = pack.graph.files.find((f) => f.path === "src/pricing.ts");
+  const total = pricing.changed_symbols.find((s) => s.name === "total");
+  assert.ok(total.signature_changed);
+  assert.ok(total.callers.some((c) => c.file === "src/receipt.ts" && c.line === 3 && c.snippet === "return total(net);"));
+  assert.match(runCli(["pack", "--from", "HEAD^"], repo), /receipt\.ts. shares .+pricing\.ts. with .+checkout\.ts/);
+});
+
 test("Python: package + relative imports, def/class symbols & callers", (t) => {
   const repo = makeTempRepo();
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
@@ -151,6 +190,14 @@ test("Rust workspace & auto-detected Tauri IPC checks", (t) => {
     "src/api.ts": `import { invoke } from "@tauri-apps/api/core";\nexport function callGreet() {\n  return invoke("greet", { userName: "ada" });\n}\n`,
   });
   gitCommitAll(repo, "init tauri");
+
+  writeRepoFiles(repo, {
+    "src-tauri/src/commands.rs": '#[tauri::command]\npub fn greet(full_name: String) -> String {\n    full_name\n}\n',
+  });
+  const backendOnly = JSON.parse(runCli(["graph", "--format", "json"], repo));
+  const mismatch = backendOnly.graph.static_alerts.find((a) => a.code === "TAURI_IPC_ARG_MISMATCH");
+  assert.equal(mismatch.file, "src/api.ts");
+  assert.match(mismatch.message, /missing required keys: \[fullName\]/);
 
   // Break arg casing + add unregistered command + orphan invoke
   writeRepoFiles(repo, {
@@ -251,12 +298,43 @@ test("Background file rejects oversized input instead of silently truncating", (
 test("extractLinkedIssues strips HTML template comments and separates closing vs referenced", () => {
   const res = extractLinkedIssues({
     number: 500,
+    url: "https://github.com/example/shop/pull/500",
     title: "feat(billing): support refund (#499)",
-    body: `<!-- Fixes #123 template example -->\nFixes #420\nRelated to #421 and #500.`,
-    closingIssuesReferences: [{ number: 422 }],
+    body: `<!-- Fixes #123 -->\nFixes #420\nRelated to #421 and #500. See https://github.com/other/repo/issues/42`,
+    closingIssuesReferences: [{ number: 422 }, { number: 42, url: "https://github.com/other/repo/issues/42" }],
   });
   assert.deepEqual(res.closing, [420, 422]);
   assert.deepEqual(res.referenced, [421, 499]);
+});
+
+test("GitHub checks distinguish missing data, pending jobs and failed status contexts", () => {
+  assert.equal(summarizeCiChecks(null), null);
+  assert.deepEqual(summarizeCiChecks([
+    { name: "unit", status: "COMPLETED", conclusion: "SUCCESS" },
+    { name: "build", status: "IN_PROGRESS", conclusion: "" },
+    { context: "external", state: "ERROR" },
+    { name: "docs", status: "COMPLETED", conclusion: "SKIPPED" },
+    { name: "integration", status: "COMPLETED", conclusion: "TIMED_OUT" },
+  ]), { total: 5, passed: 1, pending: ["build"], failed: ["external", "integration"], skipped: 1 });
+});
+
+test("PR triage flags a closed target issue but leaves historical references alone", (t) => {
+  const repo = makeTempRepo();
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  const graph = buildDependencyGraph({
+    mode: "pr", repo_root: repo, reviewable_files: [], excluded_files: [],
+    pr: {
+      number: 12, state: "OPEN", base_ref: "main", mergeable: "CONFLICTING",
+      ci_checks: summarizeCiChecks([{ context: "build", state: "FAILURE" }]),
+      linked_issues: { closing: [10], referenced: [11] },
+      linked_issue_details: [10, 11].map((number) => ({ number, state: "CLOSED" })),
+    },
+  });
+  assert.deepEqual(graph.static_alerts.map((a) => [a.code, a.file]).sort(), [
+    ["CI_CHECK_FAILED", "PR #12"],
+    ["LINKED_ISSUE_CLOSED", "#10"],
+    ["MERGE_CONFLICT", "PR #12"],
+  ]);
 });
 
 test("findOverlappingOpenPrs matches narrow scopes and shared domain terms without noise", () => {

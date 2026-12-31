@@ -97,9 +97,11 @@ export function extractLinkedIssues(prJson) {
   const selfNum = Number(prJson.number);
   const closingSet = new Set();
   const referencedSet = new Set();
+  const repo = prJson.url?.split("/pull/")[0]?.toLowerCase();
 
   if (Array.isArray(prJson.closingIssuesReferences)) {
     for (const ref of prJson.closingIssuesReferences) {
+      if (repo && ref?.url && !ref.url.toLowerCase().startsWith(repo + "/")) continue;
       const n = Number(ref?.number);
       if (Number.isInteger(n) && n > 0 && n !== selfNum) closingSet.add(n);
     }
@@ -107,7 +109,11 @@ export function extractLinkedIssues(prJson) {
 
   // Strip HTML comments (e.g. PR template examples) before scanning
   const cleanBody = String(prJson.body || "").replace(/<!--[\s\S]*?-->/g, "");
-  const fullText = `${prJson.title || ""}\n${cleanBody}`;
+  // Bare numbers are local. Never look up another repository's #42 as this repository's #42.
+  const fullText = `${prJson.title || ""}\n${cleanBody}`.replace(
+    /https?:\/\/github\.com\/[^/\s]+\/[^/\s]+\/(?:issues|pull)\/\d+/gi,
+    (url) => !repo || url.toLowerCase().startsWith(repo + "/") ? url : "",
+  );
   const closingRe =
     /\b(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?)\s*:?\s*(?:https?:\/\/github\.com\/[^/\s]+\/[^/\s]+\/issues\/|#)(\d+)\b/gi;
   for (const m of fullText.matchAll(closingRe)) {
@@ -127,6 +133,69 @@ export function extractLinkedIssues(prJson) {
     closing: Array.from(closingSet).sort((a, b) => a - b),
     referenced: Array.from(referencedSet).sort((a, b) => a - b),
   };
+}
+
+function linkedIssueDetails(root, pr, warnings) {
+  const { closing, referenced } = pr.linked_issues;
+  const numbers = [...closing, ...referenced].slice(0, 8);
+  if (!numbers.length) return [];
+  const [, owner, name] = new URL(pr.url).pathname.split("/");
+  const fields = numbers.map((n) =>
+    `i${n}: issueOrPullRequest(number: ${n}) { ... on Issue { number state stateReason } }`,
+  );
+  const query = `query($owner:String!, $name:String!) { repository(owner:$owner, name:$name) { ${fields.join(" ")} } }`;
+  const result = runCmd(
+    "gh", ["api", "graphql", "-f", `owner=${owner}`, "-f", `name=${name}`, "-f", `query=${query}`],
+    root, { allowFailure: true },
+  );
+  if (result.ok) {
+    const data = JSON.parse(result.stdout).data?.repository;
+    return Object.values(data || {}).filter((issue) => issue?.number)
+      .map(({ number, state, stateReason }) => ({ number, state, state_reason: stateReason }));
+  }
+  warnings.push("Linked issue states unavailable. Verify the references manually.");
+  return [];
+}
+
+export function summarizeCiChecks(rollup) {
+  if (!Array.isArray(rollup)) return null;
+  const checks = { total: rollup.length, passed: 0, failed: [], pending: [], skipped: 0 };
+  for (const item of rollup) {
+    const name = item.name || item.context || "unnamed";
+    const state = item.conclusion || item.state;
+    if (["FAILURE", "ERROR", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"].includes(state)) {
+      checks.failed.push(name);
+    } else if (state === "SUCCESS") checks.passed++;
+    else if (["SKIPPED", "NEUTRAL", "CANCELLED", "STALE"].includes(state)) checks.skipped++;
+    else checks.pending.push(name);
+  }
+  return checks;
+}
+
+export function isTestFile(relPath) {
+  return (
+    /(?:^|\/)(?:tests?|__tests__|fixtures)\//.test(relPath) ||
+    /\.(?:test|spec)\.[a-z]+$/i.test(relPath) ||
+    /(?:^|\/)test_[^/]+\.py$/.test(relPath) ||
+    /(?:^|[/_])tests?\.(?:go|rs|py)$/.test(relPath)
+  );
+}
+
+function diffComposition(files) {
+  const groups = {};
+  for (const file of files) {
+    const p = file.path;
+    let group = "other";
+    if (isTestFile(p)) group = "tests";
+    else if (/(?:^|\/)docs?\/|\.(mdx?|rst|txt)$/i.test(p)) group = "docs";
+    else if (/^(?:\.github\/workflows\/|\.circleci\/|\.gitlab-ci\.yml|Jenkinsfile)/.test(p)) group = "ci";
+    else if (/\.(?:[cm]?[jt]sx?|py|go|rs|sql|sh)$/i.test(p)) group = "code";
+    const bucket = groups[group] ??= { files: 0, insertions: 0, deletions: 0 };
+    bucket.files++;
+    bucket.insertions += file.insertions;
+    bucket.deletions += file.deletions;
+  }
+  return groups;
 }
 
 const SCOPE_STOPWORDS = new Set([
@@ -388,7 +457,8 @@ function parseWorkspacePorcelainZ(repoRoot, statusZ, numstat) {
         binary = isLikelyBinaryFile(abs);
         if (!binary) {
           try {
-            lines = fs.readFileSync(abs, "utf8").split("\n").length;
+            const text = fs.readFileSync(abs, "utf8");
+            lines = text ? text.split("\n").length - Number(text.endsWith("\n")) : 0;
           } catch {
             lines = 0;
           }
@@ -432,15 +502,17 @@ export function collectReviewTarget(repoDir, opts, excludePatterns = []) {
   if (opts.pr) {
     mode = "pr";
     const parsedPr = parsePrInput(opts.pr);
-    const ghArgs = [
-      "pr",
-      "view",
-      String(parsedPr.number),
-      "--json",
-      "number,title,body,author,baseRefName,headRefName,baseRefOid,headRefOid,url,additions,deletions,isDraft,labels,closingIssuesReferences",
-    ];
+    const fields = "number,title,body,author,baseRefName,headRefName,baseRefOid,headRefOid,url,additions,deletions,isDraft,state,labels,closingIssuesReferences";
+    const ghArgs = ["pr", "view", String(parsedPr.number)];
     if (parsedPr.repo) ghArgs.push("--repo", parsedPr.repo);
-    const prRes = runCmd("gh", ghArgs, repoRoot);
+    let prRes = runCmd(
+      "gh", [...ghArgs, "--json", fields + ",mergeable,mergeStateStatus,statusCheckRollup"],
+      repoRoot, { allowFailure: true },
+    );
+    if (!prRes.ok) {
+      prRes = runCmd("gh", [...ghArgs, "--json", fields], repoRoot);
+      warnings.push("Mergeability and CI checks unavailable.");
+    }
     const prJson = JSON.parse(prRes.stdout);
     const rawBody = prJson.body || "";
     prMeta = {
@@ -448,7 +520,11 @@ export function collectReviewTarget(repoDir, opts, excludePatterns = []) {
       title: prJson.title,
       author: prJson.author?.login || "unknown",
       url: prJson.url,
+      state: prJson.state,
       is_draft: Boolean(prJson.isDraft),
+      mergeable: prJson.mergeable || "UNKNOWN",
+      merge_state_status: prJson.mergeStateStatus || "UNKNOWN",
+      ci_checks: summarizeCiChecks(prJson.statusCheckRollup),
       labels: Array.isArray(prJson.labels) ? prJson.labels.map((l) => l.name).filter(Boolean) : [],
       additions: Number(prJson.additions) || 0,
       deletions: Number(prJson.deletions) || 0,
@@ -461,6 +537,7 @@ export function collectReviewTarget(repoDir, opts, excludePatterns = []) {
       linked_issues: extractLinkedIssues(prJson),
       overlapping_prs: [],
     };
+    prMeta.linked_issue_details = linkedIssueDetails(repoRoot, prMeta, warnings);
 
     if (!opts.noOverlapCheck) {
       const candidatePool = [];
@@ -486,36 +563,22 @@ export function collectReviewTarget(repoDir, opts, excludePatterns = []) {
       prMeta.overlapping_prs = findOverlappingOpenPrs(prMeta, candidatePool);
     }
 
-    // Fetch PR head into git object store without modifying working tree
-    if (resolveRefExists(repoRoot, prJson.headRefOid)) {
-      headGitRef = prJson.headRefOid;
-    } else {
-      const fetchRes = git(
-        repoRoot,
-        ["fetch", "--no-tags", "origin", `pull/${prJson.number}/head`],
-        { allowFailure: true },
-      );
-      if (fetchRes.ok) {
-        headGitRef = git(repoRoot, ["rev-parse", "FETCH_HEAD"]).stdout.trim();
-      } else {
-        warnings.push(
-          `Could not fetch origin pull/${prJson.number}/head (${fetchRes.stderr.trim()}); falling back to 'gh pr diff'.`,
-        );
+    // A fork's origin can have an unrelated PR with the same number. Pin both revisions to gh.
+    const slug = new URL(prMeta.url).pathname.split("/pull/")[0].toLowerCase();
+    const remotes = git(repoRoot, ["remote", "-v"]).stdout.split("\n");
+    const remote = remotes.find((line) => {
+      const url = line.split(/\s+/)[1]?.replace(/\.git$/, "").replace("github.com:", "github.com/");
+      return line.endsWith("(fetch)") && url?.toLowerCase().endsWith("github.com" + slug);
+    })?.split(/\s+/)[0] || "origin";
+    const ensureCommit = (oid, ref) => {
+      if (!resolveRefExists(repoRoot, oid)) {
+        git(repoRoot, ["fetch", "--no-tags", remote, ref], { allowFailure: true });
+        if (!resolveRefExists(repoRoot, oid)) return null;
       }
-    }
-
-    const baseCandidates = [prJson.baseRefOid, `origin/${prJson.baseRefName}`, prJson.baseRefName];
-    let resolvedBase = baseCandidates.find((r) => resolveRefExists(repoRoot, r)) || null;
-    if (!resolvedBase && headGitRef) {
-      const fetchBase = git(
-        repoRoot,
-        ["fetch", "--no-tags", "origin", prJson.baseRefName],
-        { allowFailure: true },
-      );
-      if (fetchBase.ok && resolveRefExists(repoRoot, `origin/${prJson.baseRefName}`)) {
-        resolvedBase = `origin/${prJson.baseRefName}`;
-      }
-    }
+      return oid;
+    };
+    headGitRef = ensureCommit(prMeta.head_oid, `pull/${prMeta.number}/head`);
+    const resolvedBase = headGitRef && ensureCommit(prMeta.base_oid, `refs/heads/${prMeta.base_ref}`);
 
     fromRef = resolvedBase || prJson.baseRefName;
     toRef = headGitRef || prJson.headRefName;
@@ -532,6 +595,9 @@ export function collectReviewTarget(repoDir, opts, excludePatterns = []) {
         ...(numstat.get(entry.path) || { insertions: 0, deletions: 0, binary: false }),
       }));
     } else {
+      warnings.push(headGitRef
+        ? "Base unavailable. Using gh pr diff for the patch."
+        : "PR head unavailable. Using gh pr diff with a local graph. Verify callers against the PR head.");
       const diffArgs = ["pr", "diff", String(parsedPr.number)];
       if (parsedPr.repo) diffArgs.push("--repo", parsedPr.repo);
       const ghDiff = runCmd("gh", diffArgs, repoRoot).stdout;
@@ -599,7 +665,7 @@ export function collectReviewTarget(repoDir, opts, excludePatterns = []) {
       if (mergeBase && headGitRef) {
         diffCmd = `git --no-pager diff --no-ext-diff --no-textconv --no-color ${mergeBase}..${headGitRef} -- "${f.path}"`;
       } else if (prMeta) {
-        diffCmd = `gh pr diff ${prMeta.number}`;
+        diffCmd = `gh pr diff ${prMeta.url}`;
       }
     } else if (mode === "commit") {
       diffCmd = `git --no-pager show --no-ext-diff --no-textconv --no-color ${commitRef} -- "${f.path}"`;
@@ -630,6 +696,7 @@ export function collectReviewTarget(repoDir, opts, excludePatterns = []) {
     commit: commitRef,
     merge_base: mergeBase,
     head_git_ref: headGitRef,
+    diff_composition: diffComposition(reviewableFiles),
     reviewable_files: reviewableFiles,
     excluded_files: excludedFiles,
     warnings,
@@ -643,12 +710,8 @@ export function collectReviewTarget(repoDir, opts, excludePatterns = []) {
 export function listRepoFiles(target) {
   let raw = "";
   if (target.mode !== "workspace" && target.head_git_ref) {
-    const res = git(target.repo_root, ["ls-tree", "-r", "--name-only", "-z", target.head_git_ref], {
-      allowFailure: true,
-    });
-    if (res.ok) raw = res.stdout;
-  }
-  if (!raw) {
+    raw = git(target.repo_root, ["ls-tree", "-r", "--name-only", "-z", target.head_git_ref]).stdout;
+  } else {
     const res = git(target.repo_root, ["ls-files", "-co", "--exclude-standard", "-z"], {
       allowFailure: true,
     });
@@ -659,6 +722,36 @@ export function listRepoFiles(target) {
     .filter(Boolean)
     .map((p) => p.replace(/\\/g, "/"));
   return Array.from(new Set(files)).sort();
+}
+
+// Read unchanged callers and module configs from the same snapshot as changed files.
+// Batch by file count to avoid a Git process per file and cap temporary buffer use.
+export function readGraphFiles(target, paths) {
+  const files = new Map();
+  if (!target.head_git_ref) {
+    for (const rel of paths) readFileAtTarget(target, rel, files);
+    return files;
+  }
+  for (let i = 0; i < paths.length; i += 256) {
+    const batch = paths.slice(i, i + 256).filter((rel) => !rel.includes("\n"));
+    if (!batch.length) continue;
+    const data = execFileSync("git", ["cat-file", "--batch"], {
+      cwd: target.repo_root,
+      input: batch.map((rel) => `${target.head_git_ref}:${rel}\n`).join(""),
+      maxBuffer: 128 * 1024 * 1024,
+    });
+    let offset = 0;
+    for (const rel of batch) {
+      const end = data.indexOf(10, offset);
+      const header = data.toString("utf8", offset, end).match(/^\w+ blob (\d+)$/);
+      if (!header) throw new Error(`Could not read ${target.head_git_ref}:${rel}`);
+      offset = end + 1 + Number(header[1]);
+      files.set(rel, data.toString("utf8", end + 1, offset));
+      offset++;
+    }
+  }
+  for (const rel of paths) if (!files.has(rel)) readFileAtTarget(target, rel, files);
+  return files;
 }
 
 /**

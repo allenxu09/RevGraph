@@ -271,10 +271,17 @@ function formatMarkdown({ target, graph, rulesResult, policy, background }) {
     out.push("## 1. Target & Scope");
     out.push(`- **Mode**: \`${target.mode}\``);
     if (target.pr) {
-      const stateTag = target.pr.is_draft ? " [DRAFT]" : " [OPEN]";
+      const stateTag = ` [${target.pr.is_draft && target.pr.state === "OPEN" ? "DRAFT" : target.pr.state}]`;
       out.push(`- **PR**: #${target.pr.number}${stateTag} — ${target.pr.title} (by \`@${target.pr.author}\`)`);
       out.push(`- **URL**: ${target.pr.url}`);
       out.push(`- **Branches**: \`${target.pr.base_ref}\` ← \`${target.pr.head_ref}\``);
+      out.push(`- **Mergeable**: ${target.pr.mergeable} (${target.pr.merge_state_status})`);
+      const ci = target.pr.ci_checks;
+      const summary = ci?.total
+        ? `${ci.passed} passed, ${ci.failed.length} failed, ${ci.pending.length} pending, ${ci.skipped} skipped, cancelled or neutral`
+        : ci ? "No checks reported" : "Unavailable";
+      out.push(`- **CI Checks**: ${summary}`);
+      if (ci?.failed.length) out.push(`  - Failed: ${ci.failed.join(", ")}`);
       if (target.pr.labels?.length > 0) {
         out.push(`- **Labels**: ${target.pr.labels.map((l) => `\`${l}\``).join(", ")}`);
       }
@@ -285,8 +292,12 @@ function formatMarkdown({ target, graph, rulesResult, policy, background }) {
       const referenced = target.pr.linked_issues?.referenced || [];
       if (closing.length > 0 || referenced.length > 0) {
         const parts = [];
-        if (closing.length > 0) parts.push(`closing: ${closing.map((n) => `#${n}`).join(", ")}`);
-        if (referenced.length > 0) parts.push(`referenced: ${referenced.map((n) => `#${n}`).join(", ")}`);
+        const label = (n) => {
+          const issue = target.pr.linked_issue_details.find((d) => d.number === n);
+          return issue ? `#${n} (${issue.state}${issue.state_reason ? " · " + issue.state_reason : ""})` : `#${n}`;
+        };
+        if (closing.length > 0) parts.push(`closing: ${closing.map(label).join(", ")}`);
+        if (referenced.length > 0) parts.push(`referenced: ${referenced.map(label).join(", ")}`);
         out.push(`- **Linked Issues / PRs**: ${parts.join(" | ")} (inspect via \`gh issue view <N>\` / \`gh pr view <N>\`)`);
       }
       if (target.pr.overlapping_prs?.length > 0) {
@@ -303,6 +314,9 @@ function formatMarkdown({ target, graph, rulesResult, policy, background }) {
     out.push(
       `- **Files**: ${target.reviewable_files.length} reviewable, ${target.excluded_files.length} excluded`,
     );
+    const composition = Object.entries(target.diff_composition)
+      .map(([group, b]) => `${group} ${b.files} (+${b.insertions}/-${b.deletions})`);
+    if (composition.length) out.push(`- **Diff Composition**: ${composition.join(" · ")}`);
     if (target.warnings.length > 0) {
       out.push(`- **Warnings**: ${target.warnings.join(" | ")}`);
     }
@@ -353,6 +367,16 @@ function formatMarkdown({ target, graph, rulesResult, policy, background }) {
         out.push(
           `- \`${kind}:${b.name}\`${reg ? ` (${reg})` : ""}: \`${b.from_file}:${b.from_line}\` → \`${b.to_file}:${b.to_line}\``,
         );
+      }
+      out.push("");
+    }
+
+    if (graph.parallel_consumers.length) {
+      out.push("### Untouched Parallel Consumers");
+      out.push("Check for the same behavior in these unchanged files. Shared imports alone do not imply a bug.");
+      const paths = (list) => list.map((p) => `\`${p}\``).join(", ");
+      for (const c of graph.parallel_consumers) {
+        out.push(`- \`${c.file}\` shares ${paths(c.shared_deps)} with ${paths(c.related_changed_files)}`);
       }
       out.push("");
     }
@@ -477,6 +501,9 @@ function main() {
     payload = {
       schema_version: SCHEMA_VERSION,
       mode: target.mode,
+      head_git_ref: target.head_git_ref,
+      warnings: target.warnings,
+      diff_composition: target.diff_composition,
       ...(target.pr ? { pr: target.pr } : {}),
       graph,
     };

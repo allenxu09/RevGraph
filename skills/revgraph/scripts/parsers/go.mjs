@@ -1,25 +1,17 @@
-import fs from "node:fs";
 import path from "node:path";
 import { dedupeImports, findBraceBlockEndLine, stripCommentsKeepLines } from "./common.mjs";
 
 /**
  * Index all go.mod files and Go package directories in the repo.
  */
-export function buildGoModuleIndex(repoRoot, allFiles) {
+export function buildGoModuleIndex(fileContents, allFiles) {
   const modules = [];
   for (const rel of allFiles) {
     if (rel === "go.mod" || rel.endsWith("/go.mod")) {
-      const abs = path.join(repoRoot, rel);
-      if (!fs.existsSync(abs)) continue;
-      try {
-        const text = fs.readFileSync(abs, "utf8");
-        const m = text.match(/^\s*module\s+([^\s]+)/m);
-        if (m) {
-          const dir = path.posix.dirname(rel);
-          modules.push({ modulePath: m[1].replace(/^"|"$/g, ""), dir: dir === "." ? "" : dir });
-        }
-      } catch {
-        // Ignore unreadable go.mod
+      const m = fileContents.get(rel)?.match(/^\s*module\s+([^\s]+)/m);
+      if (m) {
+        const dir = path.posix.dirname(rel);
+        modules.push({ modulePath: m[1].replace(/^"|"$/g, ""), dir: dir === "." ? "" : dir });
       }
     }
   }

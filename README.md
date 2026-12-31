@@ -1,155 +1,90 @@
-<div align="center">
-  <img src="./assets/logo.svg" alt="RevGraph Logo" width="112" height="112" />
-  <h1>RevGraph</h1>
-  <p><strong>Zero-build, dependency-graph-aware code review CLI &amp; Agent Skill for coding agents.</strong></p>
+# <img src="./assets/logo.svg" alt="" width="32" height="32" /> RevGraph
 
-  <p>
-    <a href="https://www.npmjs.com/package/revgraph"><img src="https://img.shields.io/npm/v/revgraph?color=cb3837&label=npm" alt="npm version" /></a>
-    <a href="https://github.com/allenxu09/RevGraph/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License" /></a>
-    <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-%3E%3D20-339933?logo=node.js&logoColor=white" alt="Node.js >= 20" /></a>
-    <a href="https://github.com/allenxu09/RevGraph"><img src="https://img.shields.io/badge/dependencies-0-brightgreen" alt="Zero Dependencies" /></a>
-    <a href="https://github.com/allenxu09/RevGraph/stargazers"><img src="https://img.shields.io/github/stars/allenxu09/RevGraph?style=flat" alt="GitHub Stars" /></a>
-  </p>
+[简体中文](./README.zh-CN.md) · [npm](https://www.npmjs.com/package/revgraph) · [MIT](./LICENSE)
 
-  <p>
-    <strong>English</strong> · <a href="./README.zh-CN.md">中文文档</a>
-  </p>
+RevGraph shows your coding agent which files to check **outside the diff**.
+The CLI maps dependencies and call sites. The [review skill](./skills/revgraph/SKILL.md) guides the agent through the changed behavior and its callers.
 
-  <p>
-    <img src="./assets/showcase.png" alt="RevGraph pack output on farion1231/cc-switch commit dbc7eb713" width="100%" />
-  </p>
-  <p>
-    <sub>Real output from <code>revgraph pack -c dbc7eb713</code> on <a href="https://github.com/farion1231/cc-switch"><code>farion1231/cc-switch</code></a> (1,257 files indexed in 3.4s, 0 npm deps, 0 LLM tokens).</sub>
-  </p>
-</div>
+![The total function now requires tax. Checkout passes it, but receipt.ts still calls total(net).](./assets/showcase.svg)
 
----
+In this [test case](./test/revgraph.test.mjs), only `pricing.ts` and `checkout.ts` changed.
+RevGraph points to `receipt.ts:3` so the reviewer can check the missing argument.
 
-Inspired by [alibaba/open-code-review](https://github.com/alibaba/open-code-review) Delegation Mode, `revgraph` gives your coding agent (Claude Code, Codex, Cursor, Antigravity, etc.) deterministic **dependency & blast-radius intelligence** before it reads a single line of diff — with **zero npm dependencies, zero build step, and zero extra LLM API key**.
+## Get started
 
-## Why RevGraph?
+Requires Node.js 20+ and Git. For GitHub PRs, sign in with `gh`. No build, runtime packages or additional model key are required.
 
-Most AI code reviewers read diffs file-by-file in isolation. They miss broken callers, signature drift, cross-module impact, and review consumers before contracts.
-
-`revgraph` splits the work cleanly:
-- **Deterministic CLI (Node.js ≥ 20, zero dependencies)** computes Git diff scope, multi-language dependency graphs, 1–2 hop changed-symbol callers, pre-LLM static alerts, topological bottom-up review order, and grouped review rules.
-- **Your host coding agent** performs semantic review using its existing model subscription and codebase tools.
-
-### Key Features
-
-- **Multi-language Dependency & Impact Graph**: Automatic `git ls-files` discovery (respects `.gitignore` and monorepos) with lightweight zero-dependency parsers for **TypeScript / JavaScript**, **Python**, **Go**, and **Rust** — plus **auto-detected Tauri IPC/event bridges** when `src-tauri/` is present.
-- **Changed-Symbol & Caller Tracking**: Flags `[SIGNATURE CHANGED]` symbols and lists 1–2 hop cross-file call sites (`file:line`).
-- **Automatic Bottom-Up Review Order**: Orders contracts/schemas and leaf dependencies before consumers, with tests and docs last.
-- **Deterministic Pre-LLM Alerts**: Catches `BROKEN_IMPORT` (deleted files still imported), `POTENTIAL_OVERLAPPING_PR` (duplicate open PR/Draft detection), `LARGE_PR` scope warnings, declarative project guards via `rules.json` (`diff_regex` / `import_regex`), and Tauri IPC mismatches before spending a single LLM token.
-- **Pre-Review Governance Triage & Premise Gate**: Optional `.revgraph/policy.md` (`--policy`) enables fast-exit 4-way verdicts (`LGTM` / `Request Changes` / `Hold` / `Redirect`) that decouple code quality from merge readiness, plus `Needs Author Verification` so unverified external assumptions are never silently dropped into `LGTM`.
-- **4 Review Modes**: Local workspace (staged + unstaged + untracked), GitHub PR (`--pr <num|url>`, read-only via `gh`, extracts linked issues & overlapping open PRs, never touches your working tree), branch range (`--from..--to`), and single commit (`-c <sha>`).
-- **4-Tier Composable Rules**: Built-in high-signal defaults for TS/JS, Python, Go, Rust, SQL/migrations, and CI/Shell, cleanly extended via `.revgraph/rules.json`.
-
-## Real-World Evaluation (10 Merged PRs on `farion1231/cc-switch`)
-
-Measured across **10 real cross-language commits** (**167 changed files**, `+7,515 / -709` lines, avg **1,293** indexed source files) in [`farion1231/cc-switch`](https://github.com/farion1231/cc-switch) ([full reproducible report](./docs/benchmark.md)):
-
-| Metric | Bare Agent | With RevGraph (`v0.2.1`) | Impact |
-|---|---:|---:|---|
-| **0-Token Pre-LLM Context** | `0` | **19 IPC · 176 sig changes · 242 callers · 5 alerts** | Computed deterministically in **2.9s avg** (0 LLM tokens, 0 FPs) |
-| **Verified Cross-File Bug Recall** | 4 / 4 (`100%`) | **4 / 4 (`100%`)** | Full recall on all verified Rust/TS/security/contract bugs |
-| **Signal Precision (Anti-Noise)** | 19 comments (15 minor nits · **21%** bug ratio) | **8 comments** (0 FPs · **62.5%** bug ratio) | **-57.9% fewer noisy comments** |
-| **Wall-Clock Review Time / PR** | 231.7s avg | **188.4s avg** | **-18.7% faster** (faster on **9 / 10 PRs**, up to **-39%**) |
-
-## Used In Production
-
-- **[cc-switch](https://github.com/farion1231/cc-switch)** — Used by the `cc-switch` team to review Tauri + Rust + TypeScript pull requests (see [examples/cc-switch.rules.json](./examples/cc-switch.rules.json) for their declarative schema-guard and layer-boundary rules).
-
-## Quick Start
-
-### Install as an Agent Skill (Recommended)
-
-```bash
+```sh
 npx skills add allenxu09/RevGraph
 ```
 
-The `skills/revgraph/` folder is completely self-contained (`SKILL.md` + `scripts/` + `references/rules.json`), so your agent can run it immediately without installing a global binary.
+Ask your agent to “Review PR #123 with RevGraph” or “Check my local changes for broken callers.”
 
-Then just ask your agent:
-- *"Review my uncommitted changes with revgraph"*
-- *"Review PR #123 using revgraph"*
-- *"Review branch diff from main to HEAD"*
+To use the CLI directly, run `npx revgraph pack` for the published version. For the latest repository changes, run the bundled CLI from this checkout.
 
-### Or Use as a Standalone CLI
-
-```bash
-npm install -g revgraph
-# or run without global install:
-npx revgraph pack
+```sh
+node skills/revgraph/scripts/cli.mjs pack --repo /path/to/project
 ```
 
-### CLI Commands
+## What the reviewer sees
 
-```bash
-# Full context pack: preview + dependency graph + static alerts + grouped rules
-revgraph pack
-revgraph pack --pr 123
+1. **Scope.** A breakdown of changed code, tests, documentation, CI and other files. PRs include check results, mergeability, linked issue states when available, and possible overlaps with open PRs or drafts.
+2. **Impact.** A Mermaid graph, changed signatures, callers up to two hops away and up to eight unchanged files that share dependencies with edited callers. RevGraph suggests an order starting with contracts and their implementations.
+3. **Evidence.** The agent checks whether the problem exists on the base, traces what the old behavior protected and compares realistic inputs. It separates new regressions, missing evidence and pre-existing issues. A policy decision stays separate from a code defect.
+
+The parsers cover TypeScript, JavaScript, Python, Go and Rust. Tauri projects also get command and event links across TypeScript and Rust. Static alerts flag imports of deleted files, IPC mismatches and project-specific rules. Dynamic imports and indirect calls can escape the graph.
+
+## CLI
+
+After `npm install -g revgraph`, run these commands in the target repository.
+
+```sh
+revgraph pack                             # Staged, unstaged and untracked changes
+revgraph pack --pr 123                    # Also accepts a GitHub PR URL
 revgraph pack --from main --to HEAD
 revgraph pack -c <sha>
-revgraph pack -b "Refactored auth token refresh" --format json --output /tmp/pack.json
+revgraph pack -b "Include tax at checkout" --format json --output /tmp/review.json
 
-# Individual stages
-revgraph preview --from main --to HEAD
-revgraph graph --pr 123
-revgraph rules src/auth.ts src/api.ts
+revgraph preview --from main              # Scope only
+revgraph graph --pr 123                   # Graph and alerts
+revgraph rules src/pricing.ts             # Matched rules
 ```
 
-## Customizing Rules
+PR mode fetches Git objects without switching branches. Check the pack's warnings if the target revision or GitHub metadata is unavailable.
 
-`revgraph` merges rules across 4 tiers (highest priority first):
-1. `--rule <path>`
-2. `<repo>/.revgraph/rules.json`
-3. `~/.revgraph/rules.json`
-4. Built-in `references/rules.json`
+## Project rules
 
-By default, repo/user rules **extend** built-in defaults. Set `"extends": false` to disable lower-priority layers, or `"override": true` on an individual rule to replace built-in rules for matched files.
+Add `.revgraph/policy.md` for contribution requirements. RevGraph reads the first available policy from `--policy <path>`, the project or `~/.revgraph/policy.md`.
 
-Example `.revgraph/rules.json`:
+Use `.revgraph/rules.json` to add checks. This example asks the reviewer to check existing records when a schema changes.
 
 ```json
 {
   "version": 1,
-  "default_excludes": ["generated/**"],
   "static_alerts": [
     {
       "id": "SCHEMA_VERSION_GUARD",
-      "severity": "critical",
+      "severity": "high",
       "patterns": ["src/db/**"],
       "diff_regex": "\\bSCHEMA_VERSION\\b",
-      "message": "Schema version changed — verify forward-only migration safety."
+      "message": "Check that existing records survive the upgrade."
     }
   ],
   "rules": [
     {
-      "id": "payments",
-      "name": "Payment & Billing",
+      "id": "billing",
       "patterns": ["src/billing/**"],
-      "checklist": [
-        "Verify idempotency keys on all external payment API calls.",
-        "Ensure amounts use integer minor units, never floating-point arithmetic."
-      ]
+      "checklist": ["Can retrying a failed request charge the customer twice?"]
     }
   ]
 }
 ```
 
-See [examples/cc-switch.rules.json](./examples/cc-switch.rules.json) for a full real-world Tauri + Rust + TypeScript project configuration.
+Rules merge from [built-in defaults](./skills/revgraph/references/rules.json), `~/.revgraph/rules.json`, the project, then `--rule <path>`. Higher tiers replace matching IDs. Set `"extends": false` to discard lower tiers or `"override": true` on a rule to replace built-ins for matching files.
 
-## Requirements & Testing
+## Examples and evaluation
 
-- Node.js `>= 20`
-- Git
-- Optional: GitHub CLI (`gh`) for `--pr <num|url>` mode
+- [cc-switch project rules](./examples/cc-switch.rules.json) cover Tauri IPC, database migrations and shared configuration files.
+- The [v0.2.1 evaluation](./docs/benchmark.md) compared reviews on ten merged cc-switch changes. Both approaches found the four confirmed cross-file bugs. Reviews with RevGraph averaged 188 seconds versus 232 seconds without it.
 
-```bash
-npm test
-```
-
-## License
-
-MIT
+Run `npm test` in this repository to exercise the CLI. The workflow was inspired by [alibaba/open-code-review](https://github.com/alibaba/open-code-review).

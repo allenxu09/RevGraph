@@ -156,6 +156,7 @@ export function extractRustTauri(clean) {
         tauriCommands.push({
           name: fnName,
           line,
+          paramsEndLine: lineNumberAt(clean, startAfter + openParenIdx + paramStr.length + 1),
           renameAll,
           params: parseRustParams(paramStr, renameAll),
         });
@@ -276,7 +277,7 @@ export function analyzeTauriBridges({
           changedSet.has(def.file) &&
           defDiff &&
           (defSym
-            ? rangesOverlap(defSym.startLine, defSym.endLine, defDiff.added_lines)
+            ? rangesOverlap(def.line, defSym.endLine, defDiff.added_lines)
             : lineTouchedNear(def.file, def.line, 15));
         const invTouched = changedSet.has(inv.file) && lineTouchedNear(inv.file, inv.line, 3);
         if (defTouched || invTouched) {
@@ -315,9 +316,7 @@ export function analyzeTauriBridges({
   }
 
   const staticAlerts = [];
-  for (const rel of changedSet) {
-    const info = parsed.get(rel);
-    if (!info) continue;
+  for (const [rel, info] of parsed) {
     if (info.lang === "rust") {
       for (const cmd of info.tauriCommands || []) {
         if (!lineTouchedNear(rel, cmd.line, 12)) continue;
@@ -335,7 +334,10 @@ export function analyzeTauriBridges({
       for (const inv of info.tauriInvokes || []) {
         const rustDefs = rustCommandMap.get(inv.command) || [];
         const invTouched = lineTouchedNear(rel, inv.line, 4);
-        const defTouched = rustDefs.some((d) => changedSet.has(d.file) && lineTouchedNear(d.file, d.line, 12));
+        // A backend-only parameter change can break a caller outside the diff.
+        const defTouched = rustDefs.some((d) =>
+          rangesOverlap(d.line, d.paramsEndLine, diffInfoByFile.get(d.file)?.added_lines || []),
+        );
         if (!invTouched && !defTouched) continue;
         if (rustDefs.length === 0 && !registeredHandlerSet.has(inv.command)) {
           staticAlerts.push({

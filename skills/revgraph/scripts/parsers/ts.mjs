@@ -1,4 +1,3 @@
-import fs from "node:fs";
 import path from "node:path";
 import { dedupeImports, findBraceBlockEndLine, stripCommentsKeepLines } from "./common.mjs";
 import { extractTsTauri } from "./tauri.mjs";
@@ -6,15 +5,12 @@ import { extractTsTauri } from "./tauri.mjs";
 /**
  * Load tsconfig/jsconfig path aliases across root and monorepo subpackages.
  */
-export function buildTsAliasIndex(repoRoot, allFiles) {
+export function buildTsAliasIndex(fileContents) {
   const configs = [];
-  const configFiles = allFiles.filter((f) => /(^|\/)(?:ts|js)config\.json$/.test(f));
-
-  for (const rel of configFiles) {
-    const abs = path.join(repoRoot, rel);
-    if (!fs.existsSync(abs)) continue;
+  for (const [rel, content] of fileContents) {
+    if (!/(^|\/)(?:ts|js)config\.json$/.test(rel) || !content) continue;
     try {
-      const stripped = stripCommentsKeepLines(fs.readFileSync(abs, "utf8"), "ts");
+      const stripped = stripCommentsKeepLines(content, "ts");
       // Remove trailing commas valid in JSONC tsconfig files
       const jsonText = stripped.replace(/,\s*([}\]])/g, "$1");
       const parsed = JSON.parse(jsonText);

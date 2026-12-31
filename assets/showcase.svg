@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="328" viewBox="0 0 1080 328" role="img" aria-labelledby="title desc">
+  <title id="title">One signature change, two callers</title>
+  <desc id="desc">The total function in pricing.ts now requires tax. Checkout passes it. Receipt, outside the diff, still calls total with only net.</desc>
+  <rect width="1080" height="328" fill="#f8f7f2"/>
+  <g fill="none" stroke="#24374a" stroke-width="3">
+    <path d="M420 164h45q24 0 24-24v-31q0-24 24-24h54M489 129v90q0 24 24 24h54"/>
+    <circle cx="420" cy="164" r="9" fill="#24374a"/>
+    <circle cx="567" cy="85" r="9" fill="#24374a"/>
+    <circle cx="567" cy="243" r="9" fill="#f8f7f2"/>
+  </g>
+  <g font-family="ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace" fill="#182b3a">
+    <g font-size="23">
+      <text x="93" y="110">pricing.ts<tspan fill="#69747a">:1</tspan></text>
+      <text x="609" y="65">checkout.ts<tspan fill="#69747a">:3</tspan></text>
+      <text x="609" y="224">receipt.ts<tspan fill="#69747a">:3</tspan></text>
+    </g>
+    <g font-size="31">
+      <text x="53" y="168" fill="#737d83">−<tspan x="93">total(net)</tspan></text>
+      <text x="53" y="218" fill="#145c48">+<tspan x="93">total(net, </tspan><tspan font-weight="700">tax</tspan>)</text>
+      <text x="609" y="115">total(net, <tspan font-weight="700" fill="#145c48">tax</tspan>)</text>
+      <text x="609" y="274">total(net)</text>
+    </g>
+  </g>
+  <g fill="none" stroke="#ba4023" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M764 289l11-11 8 12M797 284q41 5 74-17"/>
+  </g>
+  <text x="892" y="272" fill="#ba4023" font-family="Georgia, 'Times New Roman', serif" font-size="38" font-style="italic" transform="rotate(-6 892 272)">tax?</text>
+</svg>

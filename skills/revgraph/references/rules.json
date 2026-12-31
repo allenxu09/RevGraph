@@ -37,11 +37,11 @@
     "*.pdf"
   ],
   "global_principles": [
-    "HIGH SIGNAL ONLY: Report concrete bugs, security vulnerabilities (injection, SSRF, auth bypass, secret leak, path traversal), data loss/corruption, race conditions, or contract/API breakages.",
-    "CONCRETE SCENARIO & CONFIDENCE >= 80 (CODE DEFECTS): Every code-defect finding must explain how the failure triggers and carry a 0-100 confidence score; silently drop code defects below 80. EXEMPTION: Do NOT silently drop unverified high-risk external premises (undocumented upstream/client schemas, protocol/timing assumptions, reverse-engineered formats) when local ground truth is absent — route them to `Needs Author Verification` and withhold `LGTM`.",
-    "NO LINTER NOISE: Do not report formatting, import ordering, naming preferences, or issues already caught by typecheckers, linters, or formatters. Cap Nit items at 5.",
-    "FOLLOW THE GRAPH: Whenever a modified exported symbol changes signature, return shape, nullability, or error semantics, inspect the caller sites listed in the dependency graph before concluding.",
-    "TRIAGE SCOPE & POLICY FIRST: When a project policy (`.revgraph/policy.md`), overlapping open PRs, or a large architectural shift is present, evaluate scope and merge readiness separately from code quality using the 4-way verdict."
+    "Check scope, CI, linked issues and policy first. Verify the problem on the base and separate the core fix from unrelated edits. Keep merge decisions separate from code findings.",
+    "Trace each changed contract through writers, callers and untouched entry points. Check the original design intent and what guarantees the change may lose.",
+    "Verify alerts with realistic inputs on the reviewed revision. Compare with the base for plausible changes in reliability, latency, I/O or cost. Keep pre-existing issues and contrived scenarios non-blocking.",
+    "Report introduced or worsened defects with a concrete trigger, impact, fix and confidence of at least 80/100. Retain traceable cross-file breakage. Skip linter noise and cap nits at five.",
+    "For unverified high-impact assumptions on common paths, state the risk and smallest decisive check under `Needs Author Verification`. Withhold `LGTM` until resolved."
   ],
   "static_alerts": [],
   "rules": [
@@ -57,8 +57,8 @@
         "**/*.cjs"
       ],
       "checklist": [
-        "Nullability & runtime types: Check unvalidated external/JSON/API inputs, unsafe type assertions (`as Foo`, non-null `!`), unhandled `undefined`/`null` access, and state writers assigning a narrower base object into an extended/optional-field type (silently erasing optional fields read by downstream consumers).",
-        "Async & lifecycle: Check missing `await`, unhandled promise rejections, stale closures, race conditions in concurrent requests, and leaked timers/listeners/subscriptions on cleanup.",
+        "Check external inputs, nullability and unsafe assertions. Trace state replacements that erase optional fields used by consumers.",
+        "Test with a warm cache when disabling a query or switching users. Check invalidation, late responses, rejected promises and subscription cleanup.",
         "Security: Flag XSS (`dangerouslySetInnerHTML`, unsanitized HTML/URL sinks), prototype pollution, command injection in `exec`/`spawn`, or secrets logged/persisted to client storage."
       ]
     },
@@ -95,7 +95,7 @@
       "checklist": [
         "Panic safety: Flag `.unwrap()`, `.expect()`, or byte-index string slicing (`&s[..n]` on UTF-8) reachable from user, file, or network input.",
         "Async & locking: Never hold `std::sync::MutexGuard` across `.await`; check lock ordering, channel backpressure, and cancellation safety.",
-        "Safety & cleanup: Audit any `unsafe` blocks for soundness invariants; verify partial failures do not corrupt files or leave inconsistent state."
+        "Check unsafe invariants and file ownership. On partial failure preserve unrelated data, propagate errors and allow a safe retry."
       ]
     },
     {
@@ -108,7 +108,7 @@
       ],
       "checklist": [
         "Backward & upgrade safety: Check for destructive column/table drops, missing `DEFAULT` on `NOT NULL` column additions, or table-locking DDL on large tables.",
-        "Idempotency & transactions: Verify migrations handle existing production data safely without data loss or broken foreign-key constraints."
+        "Exercise upgrades with existing rows, repeated migration, rollback and restore. Check constraints, transaction boundaries and partial failures."
       ]
     },
     {
@@ -120,7 +120,7 @@
       ],
       "checklist": [
         "Injection & secrets: Flag untrusted GitHub expression interpolation (`${{ github.event.pull_request.title }}`) directly inside `run:` shell commands, overly broad `permissions`, or exposed secrets.",
-        "Quoting & failure modes: Check unquoted shell variables, missing `set -euo pipefail`, and unsafe `rm`/path expansion."
+        "Check argument boundaries, spaces in paths, exit codes and cleanup targets. Verify failure handling under the actual shell."
       ]
     }
   ]

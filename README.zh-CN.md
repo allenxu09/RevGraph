@@ -1,103 +1,88 @@
-<div align="center">
-  <img src="./assets/logo.svg" alt="RevGraph Logo" width="112" height="112" />
-  <h1>RevGraph</h1>
-  <p><strong>零构建、带依赖影响图的轻量代码评审 CLI 与 Agent Skill。</strong></p>
+# <img src="./assets/logo.svg" alt="" width="32" height="32" /> RevGraph
 
-  <p>
-    <a href="https://www.npmjs.com/package/revgraph"><img src="https://img.shields.io/npm/v/revgraph?color=cb3837&label=npm" alt="npm version" /></a>
-    <a href="https://github.com/allenxu09/RevGraph/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License" /></a>
-    <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-%3E%3D20-339933?logo=node.js&logoColor=white" alt="Node.js >= 20" /></a>
-    <a href="https://github.com/allenxu09/RevGraph"><img src="https://img.shields.io/badge/dependencies-0-brightgreen" alt="Zero Dependencies" /></a>
-    <a href="https://github.com/allenxu09/RevGraph/stargazers"><img src="https://img.shields.io/github/stars/allenxu09/RevGraph?style=flat" alt="GitHub Stars" /></a>
-  </p>
+[English](./README.md) · [npm](https://www.npmjs.com/package/revgraph) · [MIT](./LICENSE)
 
-  <p>
-    <a href="./README.md">English</a> · <strong>中文文档</strong>
-  </p>
+改了函数签名，哪些调用方还在用旧参数？RevGraph 帮代码评审 Agent 找到 **diff 之外也要看的文件**。CLI 整理依赖和调用位置，[评审 Skill](./skills/revgraph/SKILL.md) 引导 Agent 沿着调用链核对实际行为。
 
-  <p>
-    <img src="./assets/showcase.png" alt="RevGraph 在 farion1231/cc-switch 提交 dbc7eb713 上的真实输出" width="100%" />
-  </p>
-  <p>
-    <sub>真实输出示例：在 <a href="https://github.com/farion1231/cc-switch"><code>farion1231/cc-switch</code></a> 上运行 <code>revgraph pack -c dbc7eb713</code>（3.4 秒索引 1,257 个源码文件，0 依赖，0 LLM Token）。</sub>
-  </p>
-</div>
+![计价函数 total 新增 tax 参数，结账页已经传入税额，收据页还在调用 total(net)。](./assets/showcase.svg)
 
----
-
-受 [alibaba/open-code-review](https://github.com/alibaba/open-code-review) Delegation Mode 启发，`revgraph` 在宿主 Coding Agent（Claude Code、Codex、Cursor、Antigravity 等）开始读 Diff 之前，先用确定性脚本生成**模块依赖图、变更符号调用链、静态告警、自底向上评审顺序与分组规则**——**零第三方依赖、零编译步骤、无需额外配置 LLM API Key**。
-
-## 核心能力
-
-- **四语言依赖图 + 自动 Monorepo 发现**：基于 `git ls-files` 自动遵守 `.gitignore`，内置零依赖轻量解析器覆盖 **TypeScript / JavaScript、Python、Go、Rust**；检测到 `src-tauri/` 时自动启用 **Tauri IPC / Event 跨语言桥接检测**（非 Tauri 仓库零开销零噪音）。
-- **变更符号与 1–2 跳调用方追踪**：自动标记 `[SIGNATURE CHANGED]`，列出跨文件调用点（`file:line`）与爆炸半径（Blast Radius）。
-- **自动自底向上 Review 顺序**：按依赖图拓扑顺序先审契约/底层被依赖模块，再审消费方，测试与文档垫底。
-- **Pre-LLM 确定性静态告警**：内置删文件断链检测（`BROKEN_IMPORT`）、开放中重复 PR 探测（`POTENTIAL_OVERLAPPING_PR`）、大 PR 提示（`LARGE_PR`）、`rules.json` 声明式守卫（`diff_regex` / `import_regex`）及可选 Tauri IPC 校验。
-- **Pre-Review 治理分诊与前提校验门控**：支持可选 `.revgraph/policy.md`（`--policy`），通过 4 路 Verdict（`LGTM` / `Request Changes` / `Hold` / `Redirect`）与 Fast-Exit 将代码质量与合入策略解耦；引入 `Needs Author Verification`，避免未验证的高风险外部假设被 `<80` 过滤静默吞掉。
-- **4 种评审目标**：本地工作区（staged + unstaged + untracked）、GitHub PR（`--pr <编号|URL>`，只读拉取不碰工作区，自动提取关联 Issue 与重叠 PR）、分支对比（`--from..--to`）、单提交（`-c <sha>`）。
-- **4 级可组合规则**：内置 TS/JS、Python、Go、Rust、SQL 迁移、CI/Shell 高信噪比默认规则，项目通过 `.revgraph/rules.json` 默认追加合并。
-
-## 真实仓库实测（`farion1231/cc-switch` 10 个已合并 PR）
-
-基于 [`farion1231/cc-switch`](https://github.com/farion1231/cc-switch) 的 **10 个跨语言真实提交**（**167 个改动文件**、`+7,515 / -709` 行、平均索引 **1,293** 个源码文件）实测（[完整复现方法与逐 PR 数据](./docs/benchmark.md)）：
-
-| 指标 | 裸 Agent Review | 挂载 RevGraph (`v0.2.1`) | 实测效果 |
-|---|---:|---:|---|
-| **0-Token 确定性前置上下文** | `0` | **19 条 IPC · 176 签名变更 · 242 调用点 · 5 静态告警** | 均耗时 **2.9s**（0 LLM Token，0 误报） |
-| **跨文件高信号 Bug 召回** | 4 / 4 (`100%`) | **4 / 4 (`100%`)** | 全部 4 个 Rust/TS/安全/契约高信号 Bug 100% 命中 |
-| **有效信号率（反噪音）** | 19 条评论（15 条低价值 Nit · **21%**） | **8 条评论**（0 误报 · **62.5%**） | **噪音降低 57.9%** |
-| **单 PR 评审耗时** | 231.7s 均值 | **188.4s 均值** | **提速 18.7%**（**9 / 10 PR 更快**，最高提速 **39%**) |
-
-## 谁在使用
-
-- **[cc-switch](https://github.com/farion1231/cc-switch)** — `cc-switch` 团队已将其用于日常 Tauri + Rust + TypeScript PR 评审（完整规则与声明式守卫示例见 [examples/cc-switch.rules.json](./examples/cc-switch.rules.json)）。
+这个[测试用例](./test/revgraph.test.mjs)只改了 `pricing.ts` 和 `checkout.ts`。RevGraph 会指出没改动的 `receipt.ts:3`，评审者可以直接去看那里漏传的参数。
 
 ## 快速开始
 
-### 作为 Agent Skill 安装（推荐）
+需要 Node.js 20+ 和 Git。评审 GitHub PR 时还需要用 `gh` 登录。无需构建、安装运行时依赖或配置额外的模型密钥。
 
-```bash
+```sh
 npx skills add allenxu09/RevGraph
 ```
 
-`skills/revgraph/` 完全自包含，安装后无需再单独装全局 CLI，直接对你的 Agent 说：
-- *“用 revgraph review 我当前的本地改动”*
-- *“用 revgraph 评审 PR #123”*
+装好后可以直接对 Agent 说「用 RevGraph 评审 PR #123」或「看看本地改动有没有漏掉调用方」。
 
-### 作为独立 CLI 使用
+单独使用 CLI 时，`npx revgraph pack` 运行 npm 已发布版。要用仓库里的最新功能，可以在本仓库运行以下命令。
 
-```bash
-npm install -g revgraph
-# 或免安装直接运行：
-npx revgraph pack
+```sh
+node skills/revgraph/scripts/cli.mjs pack --repo /path/to/project
+```
 
-# 一键生成完整评审上下文包（Preview + 依赖图 + 静态告警 + 分组规则）
-revgraph pack
-revgraph pack --pr 123
+## 评审时能看到什么
+
+1. **改动范围**。分列代码、测试、文档、CI 和其他文件的改动量。评审 PR 时还会显示 CI 结果、合并冲突、能查到的关联 Issue 状态，以及可能重叠的开放 PR 或草稿。
+2. **影响范围**。依赖图标出签名变化和两跳内的调用位置，还会列出最多 8 个共享依赖的未改动入口。建议先看接口约定和实现，再看调用方。
+3. **判断依据**。Agent 先在基线版本上核实问题，再追溯原设计保护了什么，用实际可能出现的输入比较前后行为。报告会分开写新增回归、待补证据、已有问题，以及需要维护者决定的取舍。
+
+轻量解析器支持 TypeScript、JavaScript、Python、Go 和 Rust。在 Tauri 项目中，还能串起 TypeScript 和 Rust 之间的命令与事件。静态检查会提示已删除文件的残留引用、IPC 参数不匹配和项目自定义规则命中。动态加载和间接调用可能漏检。
+
+## 命令行
+
+用 `npm install -g revgraph` 安装后，在目标仓库运行。
+
+```sh
+revgraph pack                             # 已暂存、未暂存和未跟踪的改动
+revgraph pack --pr 123                    # 也可以传 GitHub PR 链接
 revgraph pack --from main --to HEAD
 revgraph pack -c <sha>
-revgraph pack -b "重构鉴权刷新逻辑" --format json --output /tmp/pack.json
+revgraph pack -b "结账时计入税额" --format json --output /tmp/review.json
 
-# 单阶段子命令
-revgraph preview
-revgraph graph
-revgraph rules
+revgraph preview --from main              # 只看改动范围
+revgraph graph --pr 123                   # 依赖图和静态提示
+revgraph rules src/pricing.ts             # 文件匹配的规则
 ```
 
-## 自定义规则
+PR 模式只拉取 Git 对象，不切换分支。目标版本或 GitHub 信息不可用时，请留意输出中的警告。
 
-规则按以下 4 级合并（优先级从高到低）：
-1. `--rule <path>`
-2. `<repo>/.revgraph/rules.json`
-3. `~/.revgraph/rules.json`
-4. 内置 `references/rules.json`
+## 项目规则
 
-项目/用户配置默认**扩展合并**内置规则；设置 `"extends": false` 可关闭下层默认规则，或在单条规则上设 `"override": true` 替换内置规则。完整项目示例见 [examples/cc-switch.rules.json](./examples/cc-switch.rules.json)。
+把贡献流程和合入要求写进 `.revgraph/policy.md`。RevGraph 依次查找 `--policy <path>`、项目配置和 `~/.revgraph/policy.md`，使用第一个找到的文件。
 
-## 运行测试
+在 `.revgraph/rules.json` 中添加项目检查项。下面的例子会在数据库版本发生变化时，提醒评审者检查升级后能否保留已有数据。
 
-```bash
-npm test
+```json
+{
+  "version": 1,
+  "static_alerts": [
+    {
+      "id": "SCHEMA_VERSION_GUARD",
+      "severity": "high",
+      "patterns": ["src/db/**"],
+      "diff_regex": "\\bSCHEMA_VERSION\\b",
+      "message": "检查升级后能否保留已有数据。"
+    }
+  ],
+  "rules": [
+    {
+      "id": "billing",
+      "patterns": ["src/billing/**"],
+      "checklist": ["请求失败后重试会不会重复扣款？"]
+    }
+  ]
+}
 ```
 
-需要 Node.js `>= 20` 与 Git（`--pr` 模式需 `gh` CLI）。协议：MIT。
+规则按[内置默认值](./skills/revgraph/references/rules.json)、`~/.revgraph/rules.json`、项目配置、`--rule <path>` 的顺序合并。同名 ID 以后者为准。`"extends": false` 会丢弃之前的规则，单条规则的 `"override": true` 只替换匹配文件的内置规则。
+
+## 示例与评测
+
+- [cc-switch 项目配置](./examples/cc-switch.rules.json)涵盖 Tauri IPC、数据库迁移和共享配置文件。
+- [v0.2.1 的评测](./docs/benchmark.md)选取了 cc-switch 的 10 次已合并改动。两组都找到了 4 个已确认的跨文件缺陷，使用 RevGraph 的平均评审耗时为 188 秒，对照组为 232 秒。
+
+在本仓库运行 `npm test` 可以测试 CLI。评审流程参考了 [alibaba/open-code-review](https://github.com/alibaba/open-code-review)。

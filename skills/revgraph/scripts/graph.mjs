@@ -1,6 +1,5 @@
-import fs from "node:fs";
 import path from "node:path";
-import { getFileDiffInfo, listRepoFiles, matchesAnyGlob, readFileAtTarget } from "./git.mjs";
+import { getFileDiffInfo, isTestFile, listRepoFiles, matchesAnyGlob, readGraphFiles } from "./git.mjs";
 import { escapeRegExp, GENERIC_SYMBOLS } from "./parsers/common.mjs";
 import { buildTsAliasIndex, parseTsFile } from "./parsers/ts.mjs";
 import { parsePythonFile } from "./parsers/python.mjs";
@@ -28,15 +27,6 @@ function isBarrelFile(relPath) {
     relPath.endsWith("/index.js") ||
     relPath.endsWith("/__init__.py") ||
     relPath === "__init__.py"
-  );
-}
-
-function isTestFile(relPath) {
-  return (
-    /(?:^|\/)(?:tests?|__tests__)\//.test(relPath) ||
-    /\.(?:test|spec)\.[a-z]+$/i.test(relPath) ||
-    /(?:^|\/)test_[^/]+\.py$/.test(relPath) ||
-    /_tests?\.(?:go|rs|py)$/.test(relPath)
   );
 }
 
@@ -113,12 +103,52 @@ function computeChangedTopoLevels(changedPaths, outgoing) {
   return levels;
 }
 
+// A sibling is an unchanged entry point that uses the same dependency as a changed one.
+// Skip common utilities and barrels that would connect unrelated features.
+function findParallelConsumers(target, parsed, incoming, diffs) {
+  const limit = 8;
+  const touched = new Set([...target.reviewable_files, ...target.excluded_files].map((f) => f.path));
+  const candidates = new Map();
+  for (const [path, diff] of diffs) {
+    if (isTestFile(path) || isBarrelFile(path)) continue;
+    const edits = new Set([...diff.added_text, ...diff.removed_text].join("\n").match(/[\w$]+/g));
+    for (const { target: dep, symbols, kind } of parsed.get(path)?.imports || []) {
+      const users = incoming.get(dep);
+      if (kind === "mod" || !users || users.size < 2) continue;
+      const names = symbols.filter((name) => edits.has(name));
+      if (symbols.length && !names.length) continue;
+      if (!names.length && (isBarrelFile(dep) || users.size > limit)) continue;
+      const matches = [];
+      for (const file of users) {
+        if (touched.has(file) || isTestFile(file)) continue;
+        const other = parsed.get(file)?.imports.find((imp) => imp.target === dep);
+        if (!other || other.kind === "mod") continue;
+        if (names.length && !names.some((name) => other.symbols.includes(name))) continue;
+        matches.push(file);
+        if (matches.length > limit) break;
+      }
+      if (matches.length > limit) continue;
+      for (const file of matches) {
+        if (!candidates.has(file)) candidates.set(file, { file, deps: new Set(), changed: new Set() });
+        const entry = candidates.get(file);
+        entry.deps.add(dep);
+        entry.changed.add(path);
+      }
+    }
+  }
+  return [...candidates.values()]
+    .sort((a, b) => b.deps.size - a.deps.size || a.file.localeCompare(b.file))
+    .slice(0, limit)
+    .map(({ file, deps, changed }) => ({
+      file, shared_deps: [...deps].sort(), related_changed_files: [...changed].sort(),
+    }));
+}
+
 /**
  * Build full repository dependency & changed-symbol impact graph.
  */
 export function buildDependencyGraph(target, rulesData = {}) {
   const t0 = Date.now();
-  const repoRoot = target.repo_root;
   const changedSet = new Set(target.reviewable_files.map((f) => f.path));
   const deletedSet = new Set(
     target.reviewable_files.filter((f) => f.status === "deleted").map((f) => f.path),
@@ -139,36 +169,17 @@ export function buildDependencyGraph(target, rulesData = {}) {
   const codeFiles = allRepoFiles.filter((f) => PARSED_EXT_RE.test(f));
   const enableTauri = detectTauriRepo(allRepoFiles);
 
-  const tsAliasIndex = buildTsAliasIndex(repoRoot, allRepoFiles);
-  const goIndex = buildGoModuleIndex(repoRoot, Array.from(resolveFileSet));
+  const configs = allRepoFiles.filter((f) => /(^|\/)(?:[tj]sconfig\.json|go\.mod)$/.test(f));
+  const fileContents = readGraphFiles(target, [...codeFiles, ...configs]);
+  const tsAliasIndex = buildTsAliasIndex(fileContents);
+  const goIndex = buildGoModuleIndex(fileContents, Array.from(resolveFileSet));
   const rustFilesForIndex = Array.from(resolveFileSet).filter((f) => f.endsWith(".rs"));
   const rustIndex = buildRustModuleIndex(rustFilesForIndex);
 
-  const fileContents = new Map();
-  const targetReadCache = new Map();
   const parsed = new Map();
 
   for (const rel of codeFiles) {
-    let content = null;
-    if (changedSet.has(rel) && !deletedSet.has(rel)) {
-      content = readFileAtTarget(target, rel, targetReadCache);
-    }
-    if (content === null) {
-      // shortcut: read unchanged files from working tree for speed; falls back to git show if absent locally
-      const abs = path.join(repoRoot, rel);
-      if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
-        try {
-          content = fs.readFileSync(abs, "utf8");
-        } catch {
-          content = null;
-        }
-      }
-      if (content === null && target.head_git_ref) {
-        content = readFileAtTarget(target, rel, targetReadCache);
-      }
-      if (content === null) content = "";
-    }
-    fileContents.set(rel, content);
+    const content = fileContents.get(rel) || "";
 
     const lang = detectLang(rel);
     if (lang === "ts") {
@@ -381,6 +392,26 @@ export function buildDependencyGraph(target, rulesData = {}) {
   }
 
   // Universal PR/scope triage alerts
+  const pr = target.pr;
+  if (pr?.ci_checks?.failed.length) {
+    staticAlerts.push({
+      severity: "high", code: "CI_CHECK_FAILED", file: `PR #${pr.number}`,
+      message: `Failed checks: ${pr.ci_checks.failed.join(", ")}. Inspect logs and compare with the base.`,
+    });
+  }
+  if (pr?.mergeable === "CONFLICTING" || pr?.merge_state_status === "DIRTY") {
+    staticAlerts.push({
+      severity: "high", code: "MERGE_CONFLICT", file: `PR #${pr.number}`,
+      message: `GitHub reports conflicts with ${pr.base_ref}.`,
+    });
+  }
+  for (const issue of pr?.linked_issue_details || []) {
+    if (pr.state !== "OPEN" || issue.state !== "CLOSED" || !pr.linked_issues.closing.includes(issue.number)) continue;
+    staticAlerts.push({
+      severity: "medium", code: "LINKED_ISSUE_CLOSED", file: `#${issue.number}`,
+      message: "This PR targets an already closed issue. Check the resolution and reproduce on the current base.",
+    });
+  }
   if (fileAnalysis.length >= 20 || totalInsertions >= 1000) {
     staticAlerts.push({
       severity: "medium",
@@ -425,6 +456,7 @@ export function buildDependencyGraph(target, rulesData = {}) {
       reason: buildOrderReason(f, topoLevels.get(f.path) || 0),
     }));
 
+  const parallelConsumers = findParallelConsumers(target, parsed, incoming, diffInfoByFile);
   const mermaid = buildMermaidGraph(fileAnalysis, ipcBridges, changedSet);
 
   return {
@@ -438,6 +470,7 @@ export function buildDependencyGraph(target, rulesData = {}) {
     },
     static_alerts: staticAlerts,
     review_order: reviewOrder,
+    parallel_consumers: parallelConsumers,
     ipc_bridges: ipcBridges,
     files: fileAnalysis,
     mermaid,
