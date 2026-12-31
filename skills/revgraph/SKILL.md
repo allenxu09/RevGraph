@@ -10,7 +10,7 @@ compatibility: >
   Node.js >= 20 and Git. GitHub PR mode also requires authenticated gh.
   No build, npm dependencies, or separate model API key.
 metadata:
-  version: "0.2.1"
+  version: "0.3.0"
   inspired_by: https://github.com/alibaba/open-code-review
 ---
 
